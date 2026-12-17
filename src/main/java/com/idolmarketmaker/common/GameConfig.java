@@ -17,6 +17,10 @@ public final class GameConfig {
     public static final double INITIAL_CASH = 100.0;
     public static final double INITIAL_PRICE = 100.0;
     public static final double BASE_REV = 8.0;
+    /** 保底全場平均投入門檻（M，v7.15 全場平均掛鉤）：平均投入達此值保底全額。 */
+    public static final double BASE_REV_FIELD_THRESHOLD = 30.0;
+    /** 保底下限比例（v7.15）：全場怠惰時保底 = BASE_REV × 此比例 = 2.0M。 */
+    public static final double BASE_REV_FLOOR_RATIO = 0.25;
     public static final double ECO_OPEX = 8.0;
     public static final int DEFAULT_NUM_FANS = 1_000_000;
     public static final long FAN_POOL_SEED = 20261216L;
@@ -243,6 +247,42 @@ public final class GameConfig {
         }
         double budget = Math.min(37.0, 0.45 * cash);
         return clampDecision(company, cash, budget, 1.5, strategy, 0);
+    }
+
+    /**
+     * 單席名目投入（v7.15 保底掛鉤定義）：budget + quality × 2.5 × stratCostMult，
+     * 不乘 costRate（名目品質費）；eco（休團／強制重整）投入為 0。
+     * 傳入應為 {@link #clampDecision} 的生效值。
+     */
+    public static double investOf(Decision d) {
+        if (d == null) {
+            throw new IllegalArgumentException("decision must not be null");
+        }
+        checkStrategy(d.strategyId());
+        if (d.ecoFlag() == 1) {
+            return 0.0;
+        }
+        return d.budget() + d.quality() * 2.5 * STRAT_COST_MULT[d.strategyId()];
+    }
+
+    /**
+     * 每回合保底（v7.15 方案 B 全場平均掛鉤，§3.1）：
+     * base = BASE_REV × clamp(全場平均投入 / BASE_REV_FIELD_THRESHOLD,
+     * BASE_REV_FLOOR_RATIO, 1.0)，全場 11 席同一值，休團席同樣領取。
+     * 單一偏離者拉不動平均（10 席基準 AI 時休團席仍領全額），
+     * 全場集體怠惰時保底降至下限 2.0M，消除對稱集體怠惰最優。
+     */
+    public static double baseRevFor(Decision[] decisions) {
+        if (decisions == null || decisions.length != NUM_COMPANIES) {
+            throw new IllegalArgumentException(
+                    "decisions must have " + NUM_COMPANIES + " entries");
+        }
+        double meanInvest = 0.0;
+        for (Decision d : decisions) {
+            meanInvest += investOf(d) / NUM_COMPANIES;
+        }
+        return BASE_REV * clamp(meanInvest / BASE_REV_FIELD_THRESHOLD,
+                BASE_REV_FLOOR_RATIO, 1.0);
     }
 
     private static void checkCompany(int company) {

@@ -44,7 +44,7 @@ private final byte[] fanGroup;
 private final double[] fanSpend;
 
 /**
-* 單回合模擬結果。revenues 含 BASE_REV 保底；heads 為期望人數市占（人數）；
+* 單回合模擬結果。revenues 含全場平均掛鉤保底（v7.15，GameConfig.baseRevFor）；heads 為期望人數市占（人數）；
 * newsShock 為各社當回合輿情衝擊 N_i（已套用加成與 clamp）；
 * 無新聞事件時 newsTarget = -1、headline = ""、newsShock 全零。
 */
@@ -256,7 +256,7 @@ chunkRevs[c], chunkHeads[c]);
 double[] revenues = new double[GameConfig.NUM_COMPANIES];
 double[] heads = new double[GameConfig.NUM_COMPANIES];
 for (int i = 0; i < GameConfig.NUM_COMPANIES; i++) {
-revenues[i] = GameConfig.BASE_REV;
+revenues[i] = GameConfig.baseRevFor(decisions); // v7.15 全場平均掛鉤保底
 }
 for (int c = 0; c < NUM_CHUNKS; c++) {
 for (int i = 0; i < GameConfig.NUM_COMPANIES; i++) {

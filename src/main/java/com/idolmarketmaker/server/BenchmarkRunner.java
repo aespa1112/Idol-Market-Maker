@@ -188,7 +188,7 @@ public final class BenchmarkRunner {
             }
             double[] revenues = new double[n];
             double[] heads = new double[n];
-            Arrays.fill(revenues, GameConfig.BASE_REV);
+            Arrays.fill(revenues, GameConfig.baseRevFor(decisions)); // v7.15 全場平均掛鉤保底
             for (int g = 0; g < 3; g++) {
                 double max = GameConfig.OUTSIDE_UTILITY[g];
                 for (int i = 0; i < n; i++) {

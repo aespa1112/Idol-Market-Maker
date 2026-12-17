@@ -207,6 +207,55 @@ public final class TestMain {
         Decision ai = GameConfig.aiDecision(3, 2, 100);
         check("ai decision", ai.budget() == 37 && ai.quality() == 1.5
                 && ai.strategyId() == (2 + 3) % 4);
+
+        baseRevTests();
+    }
+
+    // ---------- 保底全場平均掛鉤（v7.15 方案 B）----------
+
+    private static void baseRevTests() {
+        int n = GameConfig.NUM_COMPANIES;
+        // 全場基準 AI：平均投入約 41 > 門檻 30，保底全額 8.0
+        Decision[] allAi = new Decision[n];
+        for (int i = 0; i < n; i++) {
+            allAi[i] = GameConfig.aiDecision(i, 1, 100);
+        }
+        checkClose("baseRev full at baseline field",
+                GameConfig.baseRevFor(allAi), 8.0, 1e-9);
+
+        // 全場休團：平均投入 0，保底降至下限 8 × 0.25 = 2.0（休團同領此值）
+        Decision[] allEco = new Decision[n];
+        Arrays.fill(allEco, new Decision(0, 0, 0, 1));
+        checkClose("baseRev floor when field idle",
+                GameConfig.baseRevFor(allEco), 2.0, 1e-9);
+        checkClose("eco invest is zero",
+                GameConfig.investOf(new Decision(0, 0, 2, 1)), 0.0, 1e-9);
+
+        // 全場零投入最低品質：投入 = 0.5×2.5×stratMult ≈ 1.0~1.69，
+        // 平均/30 < 0.25，仍在下限 2.0
+        Decision[] allZero = new Decision[n];
+        for (int i = 0; i < n; i++) {
+            allZero[i] = GameConfig.clampDecision(i, 100, 0, 0.5, i % 4, 0);
+        }
+        checkClose("baseRev floor at zero-invest field",
+                GameConfig.baseRevFor(allZero), 2.0, 1e-9);
+
+        // 中間區間：全場投入恰 15（budget 11.25 + 品質費 1.5×2.5×1.0=3.75）
+        // → 保底 = 8 × 15/30 = 4.0
+        Decision[] mid = new Decision[n];
+        Arrays.fill(mid, new Decision(11.25, 1.5, 0, 0));
+        checkClose("baseRev proportional in mid range",
+                GameConfig.baseRevFor(mid), 4.0, 1e-9);
+
+        // 單席休團、其餘基準 AI：平均仍 > 30，休團席同領全額 8.0
+        Decision[] oneEco = allAi.clone();
+        oneEco[10] = new Decision(0, 0, 0, 1);
+        checkClose("baseRev full with single eco seat",
+                GameConfig.baseRevFor(oneEco), 8.0, 1e-9);
+
+        // 名目投入不乘 costRate：CUBE（costRate 0.35）與他社同決策投入相同
+        checkClose("invest nominal ignores costRate",
+                GameConfig.investOf(new Decision(10, 1.5, 0, 0)), 13.75, 1e-9);
     }
 
     // ---------- 狀態機 ----------
