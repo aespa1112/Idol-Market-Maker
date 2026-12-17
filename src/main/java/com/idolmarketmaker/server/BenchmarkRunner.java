@@ -172,7 +172,7 @@ public final class BenchmarkRunner {
             double[] costs = new double[n];
             for (int i = 0; i < n; i++) {
                 decisions[i] = policies[i].decide(i, round, cash[i]);
-                costs[i] = GameConfig.costFor(i, cash[i], decisions[i]);
+                costs[i] = homogeneousCost(cash[i], decisions[i]);
             }
             double[][] baseU = new double[3][n];
             for (int g = 0; g < 3; g++) {
@@ -235,6 +235,22 @@ public final class BenchmarkRunner {
         }
         return new ClosedFormResult(prices, cash, saturated,
                 GameConfig.TOTAL_ROUNDS * n, maxConsecutiveCap);
+    }
+
+    /**
+     * 同質化成本：與 {@link GameConfig#costFor} 相同分段，但製作費率一律 1.0，
+     * 確保 CUBE 成本減免等被動不滲入同質化掃描（規格 §7.3）。
+     */
+    private static double homogeneousCost(double cash, Decision d) {
+        if (cash < 5.0) {
+            return Math.max(0.0, Math.min(GameConfig.ECO_OPEX, 0.5 * cash));
+        }
+        if (d.ecoFlag() == 1) {
+            return GameConfig.ECO_OPEX;
+        }
+        double raw = d.budget()
+                + d.quality() * 2.5 * GameConfig.STRAT_COST_MULT[d.strategyId()];
+        return Math.min(cash, Math.max(GameConfig.ECO_OPEX, raw));
     }
 
     private static DecisionPolicy baselinePolicy() {

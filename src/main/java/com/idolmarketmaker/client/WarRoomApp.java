@@ -435,9 +435,10 @@ public final class WarRoomApp implements NetworkClient.Listener {
         // 規格 §3.2 中無法由上述係數表達的專屬效果
         switch (companyId) {
         case 2 -> parts.add("負面輿情衝擊減半");
-        case 5 -> parts.add("正面輿情 1.35×，25% 機率第二話題");
+        case 5 -> parts.add(String.format("正面輿情 %.2f×，%.0f%% 機率第二話題",
+                    GameConfig.CJ_NEWS_MULT, GameConfig.CJ_SECOND_TOPIC_PROB * 100));
         case 7 -> parts.add("世巡策略額外營收 +6%");
-        case 10 -> parts.add("路人粉額外效用 +0.35");
+        case 10 -> parts.add(String.format("路人粉額外效用 +%.2f", GameConfig.extraUtility(10, 1)));
         default -> {
             }
         }

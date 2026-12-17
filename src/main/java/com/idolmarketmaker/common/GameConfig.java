@@ -50,29 +50,44 @@ public final class GameConfig {
             "Fantagio-VisualStar"   // 10
     };
 
-    /** 宣傳預算轉化加成：HYBE +0.15。 */
+    /** 宣傳預算轉化加成：HYBE +0.13（v7.14 平衡校準，v7.13 為 +0.15）。 */
     public static final double[] PROMO_BONUS =
-            {0.15, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            {0.13, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
     /** 製作水準加成：SM +0.08。 */
     public static final double[] QUALITY_BONUS =
             {0.0, 0.08, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
-    /** 營收加成：YG +0.10、Kakao +0.15、FNC +0.12、Blitzway +0.15。 */
+    /**
+     * 營收加成：YG +0.06、Kakao +0.14、CUBE +0.06（自給創作邊際）、
+     * FNC +0.12、Blitzway +0.14（v7.14 平衡校準）。
+     */
     public static final double[] REV_BONUS =
-            {0.0, 0.0, 0.0, 0.10, 0.15, 0.0, 0.0, 0.12, 0.15, 0.0, 0.0};
+            {0.0, 0.0, 0.0, 0.06, 0.14, 0.0, 0.06, 0.12, 0.14, 0.0, 0.0};
 
-    /** 製作費率：CUBE 0.75（減免 25%），其餘 1.0。 */
+    /** 製作費率：CUBE 0.35（減免 65%，v7.14 平衡校準，v7.13 為 0.75），其餘 1.0。 */
     public static final double[] COST_RATE =
-            {1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.75, 1.0, 1.0, 1.0, 1.0};
+            {1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.35, 1.0, 1.0, 1.0, 1.0};
 
-    /** 社群波動倍率：YG 1.4，其餘 1.0。 */
+    /** 社群波動倍率：YG 1.15（v7.14 平衡校準，v7.13 為 1.4），其餘 1.0。 */
     public static final double[] VOL_MULT =
-            {1.0, 1.0, 1.0, 1.4, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+            {1.0, 1.0, 1.0, 1.15, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
 
-    /** 忠誠樓板 Lmin：JYP 0.08、RBW 0.12，其餘 0。 */
+    /** 忠誠樓板 Lmin：JYP 0.14、RBW 0.15（v7.14 平衡校準），其餘 0。 */
     public static final double[] LOYALTY_MIN =
-            {0.0, 0.0, 0.08, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.12, 0.0};
+            {0.0, 0.0, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 0.0};
+
+    // ---- 輿情被動常數（§3.2，v7.14 平衡校準）----
+    /** CJ-Mnet 正面輿情加成倍率（v7.13 為 1.35）。 */
+    public static final double CJ_NEWS_MULT = 1.20;
+    /** CJ-Mnet 每回合第二則正面話題觸發機率（v7.13 為 0.25）。 */
+    public static final double CJ_SECOND_TOPIC_PROB = 0.20;
+    /** CJ-Mnet 第二則話題原始衝擊下限（v7.13 為 0.50）。 */
+    public static final double CJ_SECOND_SHOCK_MIN = 0.20;
+    /** CJ-Mnet 第二則話題原始衝擊上限（v7.13 為 1.10）。 */
+    public static final double CJ_SECOND_SHOCK_MAX = 0.60;
+    /** JYP-Star 負面輿情減半倍率（不變）。 */
+    public static final double JYP_NEGATIVE_MULT = 0.50;
 
     // ---- 4 種回歸策略（§3.3）----
     public static final String[] STRATEGY_NAMES = {
@@ -142,13 +157,13 @@ public final class GameConfig {
         return bonus;
     }
 
-    /** 族群專屬額外效用：Fantagio 對大眾路人粉（group = 1）+0.35。 */
+    /** 族群專屬額外效用：Fantagio 對大眾路人粉（group = 1）+0.42（v7.14 平衡校準，v7.13 為 +0.35）。 */
     public static double extraUtility(int company, int group) {
         checkCompany(company);
         if (group < 0 || group > 2) {
             throw new IllegalArgumentException("group out of range: " + group);
         }
-        return (company == 10 && group == 1) ? 0.35 : 0.0;
+        return (company == 10 && group == 1) ? 0.42 : 0.0;
     }
 
     /** 品質製作費 = quality * 2.5 * costRate * stratCostMult。 */

@@ -160,16 +160,17 @@ newsTarget = rngEvent.nextInt(GameConfig.NUM_COMPANIES);
 double shock1 = -1.1 + 2.2 * rngEvent.nextDouble();
 double applied = shock1;
 if (newsTarget == 5 && shock1 > 0) {
-applied = shock1 * 1.35; // CJ 正面輿情加成
+applied = shock1 * GameConfig.CJ_NEWS_MULT; // CJ 正面輿情加成
 } else if (newsTarget == 2 && shock1 < 0) {
-applied = shock1 * 0.5; // JYP 負面輿情減半
+applied = shock1 * GameConfig.JYP_NEGATIVE_MULT; // JYP 負面輿情減半
 }
 newsShock[newsTarget] += applied;
 
 boolean cjSecond = false;
-if (decisions[5].ecoFlag()!= 1 && rngEvent.nextDouble() < 0.25) {
-double shock2 = 0.5 + 0.6 * rngEvent.nextDouble();
-newsShock[5] += shock2 * 1.35;
+if (decisions[5].ecoFlag()!= 1 && rngEvent.nextDouble() < GameConfig.CJ_SECOND_TOPIC_PROB) {
+double shock2 = GameConfig.CJ_SECOND_SHOCK_MIN
++ (GameConfig.CJ_SECOND_SHOCK_MAX - GameConfig.CJ_SECOND_SHOCK_MIN) * rngEvent.nextDouble();
+newsShock[5] += shock2 * GameConfig.CJ_NEWS_MULT;
 cjSecond = true;
 }
 for (int i = 0; i < newsShock.length; i++) {
