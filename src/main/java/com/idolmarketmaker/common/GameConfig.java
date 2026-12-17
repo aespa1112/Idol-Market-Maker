@@ -95,8 +95,18 @@ public final class GameConfig {
 
     // ---- 粉絲族群（§3.4(1)）----
     public static final double[] GROUP_SHARE = {0.2, 0.5, 0.3};
-    /** 預算權重 wb[g]。 */
-    public static final double[] GROUP_WB = {0.8, 1.5, 1.2};
+    /** 預算權重 wb[g]（v7.13 校準：v7.12 值 ×0.97）。 */
+    public static final double[] GROUP_WB = {0.776, 1.455, 1.164};
+
+    // ---- v7.13 校準常數（2026-12-17，方案一b）----
+    /** 忠誠慣性增益：L = clamp(LOYALTY_GAIN × (prevShare − 1/11), LOYALTY_FLOOR, LOYALTY_CAP)。 */
+    public static final double LOYALTY_GAIN = 1.25;
+    /** 忠誠慣性下限（不變）。 */
+    public static final double LOYALTY_FLOOR = -0.15;
+    /** 忠誠慣性上限（v7.12 為 +0.20，校準下修）。 */
+    public static final double LOYALTY_CAP = 0.08;
+    /** 股價 rate 公式 cashScore 係數（v7.12 為 0.08，校準下修）。 */
+    public static final double RATE_CASH_COEF = 0.04;
     /** 品質權重 wq[g]。 */
     public static final double[] GROUP_WQ = {1.6, 0.9, 1.1};
     /** 單人消費均勻區間下限（M）。 */

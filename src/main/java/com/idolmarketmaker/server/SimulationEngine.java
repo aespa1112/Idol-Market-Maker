@@ -202,7 +202,8 @@ double effectiveBudget = d.budget() * (1.0 + promo);
 double effectiveQuality = d.quality() * (1.0 + qualityBonus);
 double loyaltyMin = homogeneous? 0.0: GameConfig.LOYALTY_MIN[i];
 double loyalty = Math.max(loyaltyMin, GameConfig.clamp(
-3.5 * (prev[i] - 1.0 / GameConfig.NUM_COMPANIES), -0.15, 0.20));
+GameConfig.LOYALTY_GAIN * (prev[i] - 1.0 / GameConfig.NUM_COMPANIES),
+GameConfig.LOYALTY_FLOOR, GameConfig.LOYALTY_CAP));
 double logBudget = Math.log(1.0 + effectiveBudget);
 for (int g = 0; g < 3; g++) {
 double extra = homogeneous? 0.0: GameConfig.extraUtility(i, g);

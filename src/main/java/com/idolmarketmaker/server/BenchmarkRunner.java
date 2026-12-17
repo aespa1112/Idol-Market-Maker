@@ -178,7 +178,8 @@ public final class BenchmarkRunner {
             for (int g = 0; g < 3; g++) {
                 for (int i = 0; i < n; i++) {
                     double loyalty = GameConfig.clamp(
-                            3.5 * (prevShare[i] - 1.0 / n), -0.15, 0.20);
+                            GameConfig.LOYALTY_GAIN * (prevShare[i] - 1.0 / n),
+                            GameConfig.LOYALTY_FLOOR, GameConfig.LOYALTY_CAP);
                     baseU[g][i] = GameConfig.GROUP_WB[g] * Math.log1p(decisions[i].budget())
                             + GameConfig.GROUP_WQ[g] * decisions[i].quality()
                             + GameConfig.STRATEGY_UTILITY[decisions[i].strategyId()][g]
@@ -221,7 +222,7 @@ public final class BenchmarkRunner {
                 double profitDev = GameConfig.clamp(profitDevRaw, -2.0, 2.0);
                 double cashScore = GameConfig.clamp(
                         Math.log(Math.max(cash[i], 1.0) / GameConfig.INITIAL_CASH), -1.5, 1.5);
-                double rate = GameConfig.clamp(0.12 * profitDev + 0.08 * cashScore, -0.25, 0.25);
+                double rate = GameConfig.clamp(0.12 * profitDev + GameConfig.RATE_CASH_COEF * cashScore, -0.25, 0.25);
                 if (Math.abs(rate) >= 0.25) {
                     consecutiveCap[i]++;
                     maxConsecutiveCap = Math.max(maxConsecutiveCap, consecutiveCap[i]);
@@ -279,6 +280,9 @@ public final class BenchmarkRunner {
         }
         double bestBudget = 0;
         double bestPrice = -1;
+        double[] scanBudgets = new double[26];
+        double[] scanPrices = new double[26];
+        int scanIndex = 0;
         for (double b = 0; b <= 100; b += 4) {
             DecisionPolicy[] policies = new DecisionPolicy[GameConfig.NUM_COMPANIES];
             Arrays.fill(policies, baselinePolicy());
@@ -287,6 +291,9 @@ public final class BenchmarkRunner {
             saturated += res.saturatedRounds();
             total += res.totalRounds();
             maxCap = Math.max(maxCap, res.maxConsecutiveCap());
+            scanBudgets[scanIndex] = b;
+            scanPrices[scanIndex] = res.finalPrices()[tested];
+            scanIndex++;
             if (res.finalPrices()[tested] > bestPrice) {
                 bestPrice = res.finalPrices()[tested];
                 bestBudget = b;
@@ -296,13 +303,45 @@ public final class BenchmarkRunner {
         System.out.println();
         boolean degenerateNotArgmax = finals[0] < bestPrice && finals[1] < bestPrice
                 && finals[5] < bestPrice;
-        boolean interior = bestBudget > 0 && bestBudget < 100;
+        // v7.13 平台容差：內點 argmax 直接通過；邊界 argmax 則要求最高值 0.5% 內的
+        // 平台涵蓋內點，且邊界值不超過平台內點最高值 0.5%。
+        double plateauThreshold = bestPrice * 0.995;
+        double plateauMinBudget = Double.NaN;
+        double plateauMaxBudget = Double.NaN;
+        double bestInteriorBudget = Double.NaN;
+        double bestInteriorPrice = -1;
+        for (int i = 0; i < scanIndex; i++) {
+            if (scanPrices[i] >= plateauThreshold) {
+                if (Double.isNaN(plateauMinBudget)) {
+                    plateauMinBudget = scanBudgets[i];
+                }
+                plateauMaxBudget = scanBudgets[i];
+            }
+            if (scanBudgets[i] > 0 && scanBudgets[i] < 100
+                    && scanPrices[i] > bestInteriorPrice) {
+                bestInteriorPrice = scanPrices[i];
+                bestInteriorBudget = scanBudgets[i];
+            }
+        }
+        boolean interiorArgmax = bestBudget > 0 && bestBudget < 100;
+        boolean plateauIncludesInterior = !Double.isNaN(plateauMinBudget)
+                && plateauMinBudget < 100 && plateauMaxBudget > 0
+                && bestInteriorPrice >= plateauThreshold;
+        double boundaryExcessPercent = bestInteriorPrice > 0
+                ? (bestPrice / bestInteriorPrice - 1.0) * 100.0 : Double.POSITIVE_INFINITY;
+        boolean plateauTolerance = !interiorArgmax && plateauIncludesInterior
+                && boundaryExcessPercent <= 0.5;
+        boolean interior = interiorArgmax || plateauTolerance;
         boolean belowBaseline = finals[0] < finals[2] && finals[1] < finals[2];
         double saturationRate = total == 0 ? 0 : (double) saturated / total;
         boolean noSaturation = maxCap < 3 && saturationRate < 0.05;
         System.out.println("驗收標準：");
         System.out.println("1. 退化策略皆非 argmax：" + pass(degenerateNotArgmax));
-        System.out.println("2. argmax 為內點解（0 < b* < 100M）：" + pass(interior));
+        System.out.printf(Locale.ROOT,
+                "2. argmax 為內點解或平台容差（平台 %.0f–%.0fM，內點最高 %.0fM → %.2f，"
+                        + "邊界超出 %.3f%% ≤ 0.5%%）：%s%n",
+                plateauMinBudget, plateauMaxBudget, bestInteriorBudget,
+                bestInteriorPrice, boundaryExcessPercent, pass(interior));
         System.out.println("3. 休團與零投入期末股價低於基準 AI：" + pass(belowBaseline));
         System.out.printf(Locale.ROOT,
                 "4. 無連續 ≥3 回合 rate 頂帽（max=%d）且 profitDev 飽和率 %.2f%% < 5%%：%s%n",

@@ -304,7 +304,7 @@ public final class MarketState {
             double profitDev = GameConfig.clamp((profit - meanProfit) / 40.0, -2.0, 2.0);
             double cashScore = GameConfig.clamp(
                     Math.log(Math.max(cash[i], 1.0) / GameConfig.INITIAL_CASH), -1.5, 1.5);
-            double rate = GameConfig.clamp(0.12 * profitDev + 0.08 * cashScore, -0.25, 0.25);
+            double rate = GameConfig.clamp(0.12 * profitDev + GameConfig.RATE_CASH_COEF * cashScore, -0.25, 0.25);
             prices[i] = GameConfig.clamp(prices[i] * (1.0 + rate), 10.0, 9999.0);
             prevHeadShare[i] = heads[i] / fanCount;
             row[i] = (float) prices[i];
