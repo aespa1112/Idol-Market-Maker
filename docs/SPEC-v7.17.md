@@ -1,5 +1,5 @@
 # 《造星操盤手：Idol Market Maker》多人連線娛樂資本模擬戰情室
-**Java 視窗與網路程式設計 — 期末專題企劃書（v7.16 JavaFX GUI 版，2026-12-25）**
+**Java 視窗與網路程式設計 — 期末專題企劃書（v7.17 改進清單三階段版，2026-12-25）**
 
 > **學術教學免責聲明**：本專題為大學資訊工程學系「視窗與網路程式設計」課程教學與系統架構展示用途。遊戲內所有企業代號、特性數值、股價波動與突發新聞事件均為純屬虛構之數學模擬設定，與現實世界任何娛樂公司之實際營運狀況無關。
 
@@ -42,7 +42,7 @@
 * **Server 端優雅關閉（Graceful Shutdown）**：主控台支援輸入 `shutdown` 指令。執行時依序：(1) 停止排程器接受新回合；(2) 向所有在線連線廣播 `PKT_ERROR(ERR_SERVER_SHUTDOWN)`；(3) 等待寫出佇列短暫排空後關閉所有 `Socket`；(4) 呼叫 `ForkJoinPool.shutdown()` 與 `ExecutorService.shutdownNow()` 釋放執行緒資源。
 
 ### 2. 專案目錄結構規劃
-* `com.idolmarketmaker.common`：`Protocol.java`（14 種封包常數、`PKT_ERROR` 錯誤碼常數、定義 `PROTOCOL_VERSION = 1` 常數與幀讀寫工具）、`GameConfig.java`（全域參數、`OUTSIDE_UTILITY[3]` 與 11 社特性係數）。
+* `com.idolmarketmaker.common`：`Protocol.java`（15 種封包常數、`PKT_ERROR` 錯誤碼常數、定義 `PROTOCOL_VERSION = 1` 常數與幀讀寫工具）、`GameConfig.java`（全域參數、`OUTSIDE_UTILITY[3]` 與 11 社特性係數）。
 * `com.idolmarketmaker.server`：`MarketServer.java`（Socket 連線、有界寫出佇列、回合排程與主控台指令處理）、`MarketState.java`（四階段狀態機、原子搶位與帳務結算）、`SimulationEngine.java`（預生成粉絲池、迴圈外提最佳化與單／多執行緒雙引擎）、`BenchmarkRunner.java`（離線效能基準測試、策略支配性掃描與 1,000 局平衡性掃描工具）。
 * `com.idolmarketmaker.client`：`WarRoomApp.java`（JavaFX 主視窗與雙畫面切換）、`NetworkClient.java`（背景網路收發與雙向心跳發送，UI 派送器注入、不依賴 UI toolkit）、`PriceChartView.java`（Canvas 焦點凸顯走勢圖）、`warroom.css`（深色主題）。
 
@@ -315,7 +315,7 @@ flowchart LR
 
 （註：`budget`/`quality` 的有限值超範圍不觸發 `ERR_INVALID_PARAM`，而是由 §5.2 `PKT_DECISION` 的裁剪邏輯處理並於 `PKT_DECISION_ACK` 回傳生效值。）
 
-### 2. 完整 14 種封包定義表
+### 2. 完整 15 種封包定義表
 
 | ID | 封包常數名稱 | 方向 | Payload 欄位結構 | Payload 長度 | 總幀長 | 功能說明 |
 | :-: | :--- | :-: | :--- | :---: | :---: | :--- |
@@ -333,12 +333,15 @@ flowchart LR
 | `12` | `PKT_ERROR` | S $\rightarrow$ C | `[errorCode: int]` `[reason: UTF]` | 變動 | 變動 | 依 §5.1 錯誤碼常數表（`1`～`7`）回傳警告訊息（`reason` modified UTF-8 編碼後 $\le 256\text{ B}$） |
 | `13` | `PKT_GAME_OVER` | S $\rightarrow$ All | `[rankedCompanyIds: int[11]]` `[finalPrices: float[11]]` `[cumulativeRevenues: float[11]]` | **132 B** | **138 B** | 第 12 回合結束後公布 11 社最終排名、股價與累計總營收（展示 30 秒後保留連線但清空席次並切回大廳） |
 | `14` | `PKT_HEARTBEAT` | 雙向 | *（空負載）* | **0 B** | **6 B** | 客戶端每 15 秒發送，伺服器原樣回送以重置雙方 `SoTimeout` |
+| `15` | `PKT_LEAVE` | C $\rightarrow$ S | *（空負載）* | **0 B** | **6 B** | v7.17 主動返回大廳：玩家席次轉 AI 接管（房主移交）、觀戰者結束觀戰；連線保留可重新 JOIN。舊版伺服器回 `ERR_INVALID_PARAM` |
 
 > **v7.12 修訂說明（M1）**：於 §5.2 `PKT_DECISION` 與 `PKT_DECISION_ACK` 明確區分 $\text{quality}_{\text{clamped}}$（clamp 至 `3.0` 後的初始值，用於計算原始總成本）與 $\text{quality}_{\text{effective}}$（資金防呆裁剪後的最終生效值，對應 `clampedQuality` 回傳欄位）。所有封包位元組長度均未變動。
 
 ---
 
-> **v7.16 連線／大廳修訂**：TCP 連線建立即建立未加入 session（`assignedId = -1`）並先送 `PKT_LOBBY_STATE`，大廳在 JOIN 前即可顯示即時席次；`PKT_JOIN` 失敗（版本不符、滿席／被佔、非法參數）只回 `PKT_ERROR`、保留連線可換席重試（舊版交握失敗即斷線，且連線查看席次永遠收不到狀態）。未加入 session 只收 `PKT_LOBBY_STATE` 與關機通知，遊戲封包（回合／財報／聊天／新聞／賽季結束）僅廣播已加入者。總 session 上限 64。`LOBBY_WAIT`／`GAME_OVER` 相位提交決策直接回 `ERR_INVALID_PARAM`（舊版排入 buffer 後被 reset 清空，ACK 卻宣稱下一回合生效）。
+> **v7.17 觀戰／返回大廳修訂**：`PKT_JOIN` 的 `companyId = -2` 為純觀戰（不佔席次、不觸發開局、`PKT_JOIN_RESULT.assignedId = -2`）；觀戰者收遊戲廣播（回合／財報／聊天／新聞／賽季結束）但決策與聊天回 `ERR_INVALID_PARAM`。新增 `PKT_LEAVE`（15）主動返回大廳。`PROTOCOL_VERSION` 維持 1，既有 14 種封包格式不變；舊客戶端不送 -2／15 即完全相容。
+>
+> **v7.16 連線／大廳修訂**：TCP 連線建立即建立未加入 session（`assignedId = -1`）並先送 `PKT_LOBBY_STATE`，大廳在 JOIN 前即可顯示即時席次；`PKT_JOIN` 失敗（版本不符、滿席／被佔、非法參數）只回 `PKT_ERROR`、保留連線可換席重試（舊版交握失敗即斷線，且連線查看席次永遠收不到狀態）。未加入 session 只收 `PKT_LOBBY_STATE` 與關機通知，遊戲封包（回合／財報／聊天／新聞／賽季結束）僅廣播已加入者（v7.17 起含觀戰者）。總 session 上限 64。`LOBBY_WAIT`／`GAME_OVER` 相位提交決策直接回 `ERR_INVALID_PARAM`（舊版排入 buffer 後被 reset 清空，ACK 卻宣稱下一回合生效）。
 
 ---
 
@@ -405,7 +408,7 @@ static long seed(long gameId, long round, long streamId) {
 
 ### 3. 系統測試、策略支配性掃描與平衡性驗證計畫
 
-1. **協定與防禦性單元測試**：針對 14 種封包撰寫序列化／反序列化 Round-Trip 測試。
+1. **協定與防禦性單元測試**：針對 15 種封包撰寫序列化／反序列化 Round-Trip 測試。
    * **錯誤攔截測試（驗證回傳正確 `PKT_ERROR` 錯誤碼且不影響其他連線）**：模擬傳送 `payloadLen = 99999999`、`budget = Float.NaN`、非法 `strategyId`（非 `0..3`）、非法 `ecoFlag`（非 `0`/`1`）、非法 `companyId`（非 `0..10` 且非 `-1`）、11 席全滿時送 `companyId = -1`（驗證回傳 `ERR_SEAT_TAKEN` 且保留連線可換席重試，v7.16）、非法 `parallelMode`（非 `0`/`1`）、client 送 `senderCompanyId = -1` 的 `PKT_CHAT`、client 送 `senderCompanyId` 與自身 `assignedId` 不符的 `PKT_CHAT`、`playerName` 含控制字元與超長字串（`headline > 256B`、`message > 512B`、`playerName > 64B`、`reason > 256B`）、`protoVer = 0` 與 `protoVer = 2`（非 `1`）。
    * **有限值超範圍裁剪測試（驗證不觸發 `ERR_INVALID_PARAM`，驗證於 `PKT_DECISION_ACK` 回傳生效值）**：`quality > 3.0`（如 `quality = 4.0`，**驗證 clamp 後以 $\text{quality}_{\text{clamped}} = 3.0$（初始值）計算原始總成本，若超支則進一步觸發資金防呆裁剪得到 $\text{quality}_{\text{effective}}$，並於 `PKT_DECISION_ACK` 回傳 $\text{quality}_{\text{effective}}$**）；`budget > cash`（如 `cash = 50M, budget = 60M`）或原始總成本（未套用 §3.4(2) 的 `min(cash, ...)` 前，以 $\text{quality}_{\text{clamped}}$ 計算）超過現有現金時，驗證伺服器正確觸發資金防呆裁剪下修 `budget`/$\text{quality}_{\text{clamped}}$ 得到最終生效值，並於 `PKT_DECISION_ACK` 回傳裁剪後值（`clampedQuality` 對應 $\text{quality}_{\text{effective}}$）。
 
@@ -512,9 +515,9 @@ mvn javafx:run
 
 ### 3. 【待實測清單】（需由 `BenchmarkRunner` 執行後填入）
 
-1. **測試硬體與 JVM 環境參數**：CPU 型號、實體核心數 $p_{\text{phys}}$、邏輯執行緒數 `cores`、JDK 版本、`-Xmx` 記憶體設定與作業系統版本。
+1. **測試硬體與 JVM 環境參數（2026-12-25 補填）**：量測於雲端 Linux 虛擬機（非桌面實機，CPU 配額受限）：宿主 CPU 型號 AMD EPYC 9D25 126-Core Processor、VM 可見邏輯執行緒 `cores = 4`（實體核心數 $p_{\text{phys}}$ 無法由 VM 內可靠取得，不臆測）、記憶體約 8 GB、JDK Temurin 17.0.21.1+2、量測指令 `-Xmx2G`、OS Linux x86_64（kernel 7.0.0-58-generic）。效能數字受配額影響，不代表桌面實機。
 2. **三組粉絲規模效能基準表（§7.2）**：已於 2026-12-17 實測填入 §7.2（暖機 5 回合、量測 15 回合中位數；本機 4 邏輯執行緒、CPU 配額受限）：100,000 人單 54.52ms／多 23.04ms（2.37x）、1,000,000 人單 538.16ms／多 407.81ms（1.32x）、5,000,000 人單 2,697.73ms／多 2,027.92ms（1.33x）。
-3. **實際含被動 11 社基準 AI 經濟指標（§3.1）**：基準態實際平均退出率、含 `revBonus` 之單回合產業總營收、基準 AI 單回合平均淨利與 12 回合穩態現金。
+3. **實際含被動 11 社基準 AI 經濟指標（§3.1，2026-12-25 補填）**：方法為 11 社全基準 AI 自對弈 30 局 × 12 回合（gameId 1–30、1,000,000 粉絲、事件與被動全開、平行模擬，經 `MarketState` 正式結算路徑）。實測：平均退出率 **6.20%**、單回合產業總營收（含 `revBonus` 與保底）平均 **470.41M**、單社單回合平均淨利 **+2.47M**、12 回合後單社平均現金 **129.60M**（初始 100M）。
 4. **策略支配性掃描實測結果（§7.3）**：已於 2026-12-17 以 v7.13 常數實測填入 §7.3 數據表（休團 92.4、零投入 93.0、基準 97.1、52M 104.4、75M 121.5、All-in 124.5、argmax 100M→124.8 平台容差通過、飽和率 0.00%）；v7.14 同日複測（休團 92.7、零投入 93.3、基準 97.4、52M 104.9、75M 122.8、All-in 126.3、argmax 100M→126.5 平台容差通過、飽和率 0.00%），四項驗收全過；v7.15 保底掛鉤同日複測與 v7.14 逐值相同。
 5. **校準後全員對稱策略對照（§7.3）**：已於 2026-12-17 實測（v7.14：基準 98.5、零投入 106.0、75M 65.5、All-in 64.3）；v7.15 保底全場平均掛鉤後零投入降至 85.8，集體怠惰不再最優（見 §7.3 第 4 項），中等投入囚徒困境為殘留揭露。
 6. **1,000 局 AI 自對弈平衡性掃描（§7.3）**：已於 2026-12-17 執行校準前後各 1,000 局（100,000 粉絲）並填入 §7.3 第 5 項；校準後平均名次差 0.88、勝率 5.9%～11.9%。v7.15 保底掛鉤同日複跑 1,000 局，結果與 v7.14 逐值相同。
@@ -742,3 +745,16 @@ mvn javafx:run
 | **F7** | 連線位址變更重連：已連線時改 IP／Port 再點卡片，先斷舊連線清席次狀態再連新位址 | 已修正 | §6 | 舊版默默加入舊伺服器 |
 | **F8** | 視覺缺陷：表頭深色底、排行榜欄寬填滿不截現金欄、最小視窗（1100×700）版面不截斷、跑馬燈僅戰情室運轉、暱稱／聊天截斷不切 surrogate pair | 已修正 | §6 | Xvfb 截圖驗證大廳與戰情室（1440×900、1100×700）；Windows 實機視覺仍待確認 |
 | **F9** | 測試 83 → 98：大廳席次先行、版本／佔位重試同連線、未加入不收遊戲封包、ROUND_START activeMode、賽季結束／大廳決策拒絕、NetworkClient 派送與送出回傳 | 已實測 | §7.3 | 本機 JDK 17 + JavaFX 21.0.6 全套 98/98；無 JavaFX 環境同樣 98/98（GUI 編譯略過明示） |
+
+---
+
+## 二十五、 v7.17 修訂摘要表（2026-12-25 改進清單三階段）
+
+| 編號 | 修訂項目 | 修訂狀態 | 對應章節 | 說明 |
+| :---: | :--- | :---: | :---: | :--- |
+| **G1** | 腳本執行位元 CI 檢查、最小視窗 1100×700 → 1040×640、待實測第 1／3 項補填、README 已知限制更新與截圖收錄 | 已實作 | §6、§8.3 | CI 檢查 clone 後腳本 +x（遠端快照推送不帶執行位元，靠 CI 驗證真相）；經濟指標 30 局自對弈實測 |
+| **G2** | 走勢圖 hover 浮動框＋排行榜聯動高亮、策略受眾 Tooltip、自家被動徽章與上回合收支摘要、新聞頭條庫 20 組 | 已實作 | §3.4、§6 | 頭條索引由既有 shock 衍生、零新增 RNG 抽取，golden 測試證明數值逐值不變 |
+| **G3** | 結算對話框（頒獎卡片＋榜單＋CSV 戰報）、返回大廳（`PKT_LEAVE`）、快捷鍵 1–4／E／Enter、選配提示音（預設關） | 已實作 | §5.2、§6 | CSV 含最終榜單與每回合股價歷史 |
+| **G4** | 特性化 AI 選配模式 `--ai=varied`（預設基準 AI 不變） | 已實作 | §3.1 | 依被動偏好出牌；校準與平衡掃描結論僅適用預設模式 |
+| **G5** | 純觀戰模式（`companyId = -2`）與一鍵 Demo 腳本 `demo.sh`／`demo.ps1` | 已實作 | §5.2、§6、§8.2 | 觀戰不佔席次、決策台停用；Demo 啟動 server + 2–3 client 並清理子程序 |
+| **G6** | 測試 98 → 116：頭條 golden／多樣性、觀戰收廣播與決策拒絕、房主返回移交、返回後重加入、觀戰轉加入、特性化 AI 偏好 | 已實測 | §7.3 | 本機 JDK 17 + JavaFX 21.0.6 全套通過 |

@@ -131,6 +131,11 @@ public final class MarketServer implements AutoCloseable {
         this(port, cores, GameConfig.DECISION_WINDOW_MS, GameConfig.GAME_OVER_DELAY_MS);
     }
 
+    /** v7.17：啟用選配特性化 AI（預設基準 AI，校準不變）。 */
+    public void setVariedAi(boolean variedAi) {
+        state.setVariedAi(variedAi);
+    }
+
     /** 啟動引擎、排程器與 accept 執行緒。重複啟動或 shutdown 後啟動拋 IllegalStateException。 */
     public void start() throws IOException {
         if (shutdownDone.get()) {
@@ -296,6 +301,14 @@ public final class MarketServer implements AutoCloseable {
         return Protocol.encodeFrame(Protocol.PKT_JOIN_RESULT, Protocol.encodeJoinResult(result));
     }
 
+    private byte[] spectatorJoinResultFrame() {
+        int displayRound = Math.max(1, Math.min(GameConfig.TOTAL_ROUNDS, state.round()));
+        Protocol.JoinResult result = new Protocol.JoinResult(
+                true, Protocol.SPECTATOR_ID, false, displayRound, remainMs(),
+                state.activeMode(), fanCount(), toFloats(state.cash()), state.priceHistory());
+        return Protocol.encodeFrame(Protocol.PKT_JOIN_RESULT, Protocol.encodeJoinResult(result));
+    }
+
     private byte[] lobbyStateFrame() {
         Protocol.LobbyState lobby = new Protocol.LobbyState(
                 state.hostCompanyId(), state.seatTypes(), state.playerNames());
@@ -335,7 +348,7 @@ public final class MarketServer implements AutoCloseable {
         broadcast(frame, false);
     }
 
-    /** 僅對已加入（assignedId != -1）session 廣播遊戲封包。 */
+    /** 對已加入玩家與觀戰者（assignedId != -1）廣播遊戲封包；大廳查看者不收。 */
     private void broadcastJoined(byte[] frame) {
         broadcast(frame, true);
     }
@@ -756,6 +769,7 @@ public final class MarketServer implements AutoCloseable {
                 case Protocol.PKT_DECISION -> handleDecision(frame.payload());
                 case Protocol.PKT_CHAT -> handleChat(frame.payload());
                 case Protocol.PKT_MODE_SWITCH -> handleModeSwitch(frame.payload());
+                case Protocol.PKT_LEAVE -> handleLeave(frame.payload());
                 // 未知封包或方向錯誤（server→client 封包）一律參數錯誤，不關閉。
                 default -> sendError(this, Protocol.ERR_INVALID_PARAM);
             }
@@ -791,6 +805,16 @@ public final class MarketServer implements AutoCloseable {
                     }
                     return;
                 }
+                if (join.companyId() == Protocol.SPECTATOR_ID) {
+                    // 純觀戰：不佔席次、不觸發開局，收遊戲廣播但不能決策。
+                    assignedId = Protocol.SPECTATOR_ID;
+                    sendTo(this, spectatorJoinResultFrame());
+                    broadcast(lobbyStateFrame());
+                    if (state.phase() == MarketState.Phase.DECIDING) {
+                        sendTo(this, roundStartFrame(state.round(), remainMs()));
+                    }
+                    return;
+                }
                 MarketState.JoinOutcome outcome = state.join(join.companyId(), join.playerName());
                 if (outcome.errorCode() != 0) {
                     // 保留連線，玩家可換席重試。
@@ -802,9 +826,33 @@ public final class MarketServer implements AutoCloseable {
             }
         }
 
+        /** 主動返回大廳（v7.17）：玩家席次轉 AI 接管、房主移交；觀戰者結束觀戰。連線保留。 */
+        private void handleLeave(byte[] payload) {
+            try {
+                Protocol.decodeLeave(payload);
+            } catch (IOException e) {
+                sendError(this, Protocol.ERR_INVALID_PARAM);
+                return;
+            }
+            synchronized (lifecycleLock) {
+                int me = assignedId;
+                if (me == -1) {
+                    sendError(this, Protocol.ERR_INVALID_PARAM);
+                    return;
+                }
+                assignedId = -1;
+                if (me >= 0 && state.seatTypes()[me] == 1) {
+                    int newHostId = state.leave(me);
+                    broadcastJoined(Protocol.encodeFrame(Protocol.PKT_PLAYER_LEFT,
+                            Protocol.encodePlayerLeft(new Protocol.PlayerLeft(me, newHostId))));
+                }
+                broadcast(lobbyStateFrame());
+            }
+        }
+
         private void handleDecision(byte[] payload) {
             int me = assignedId;
-            if (me == -1) {
+            if (me < 0) { // 未加入或觀戰者不得決策
                 sendError(this, Protocol.ERR_INVALID_PARAM);
                 return;
             }
@@ -841,7 +889,7 @@ public final class MarketServer implements AutoCloseable {
 
         private void handleChat(byte[] payload) {
             int me = assignedId;
-            if (me == -1) {
+            if (me < 0) { // 未加入或觀戰者不得發言
                 sendError(this, Protocol.ERR_INVALID_PARAM);
                 return;
             }
@@ -913,6 +961,7 @@ public final class MarketServer implements AutoCloseable {
     public static void main(String[] args) throws IOException, InterruptedException {
         int port = GameConfig.DEFAULT_PORT;
         int cores = Runtime.getRuntime().availableProcessors();
+        boolean variedAi = false;
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
             try {
@@ -924,9 +973,13 @@ public final class MarketServer implements AutoCloseable {
                     cores = Integer.parseInt(arg.substring("--cores=".length()));
                 } else if (arg.equals("--cores") && i + 1 < args.length) {
                     cores = Integer.parseInt(args[++i]);
+                } else if (arg.equals("--ai=varied")) {
+                    variedAi = true;
+                } else if (arg.equals("--ai=baseline")) {
+                    variedAi = false;
                 } else {
                     System.err.println("Unknown argument: " + arg);
-                    System.err.println("Usage: MarketServer [--port=8888] [--cores=N]");
+                    System.err.println("Usage: MarketServer [--port=8888] [--cores=N] [--ai=baseline|varied]");
                     return;
                 }
             } catch (NumberFormatException e) {
@@ -936,6 +989,7 @@ public final class MarketServer implements AutoCloseable {
         }
 
         MarketServer server = new MarketServer(port, cores);
+        server.setVariedAi(variedAi);
         server.start();
         System.out.println("[MarketServer] listening on port " + server.boundPort()
                 + " (cores=" + cores + "). Commands: shutdown, reset");

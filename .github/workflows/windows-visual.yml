@@ -130,10 +130,11 @@ jobs:
         shell: pwsh
         run: |
           $expected = @(
-            '01-lobby-1440x900.png', '02-lobby-1100x700.png',
-            '03-war-1440x900.png', '04-war-1100x700.png',
+            '01-lobby-1440x900.png', '02-lobby-1040x640.png',
+            '03-war-1440x900.png', '04-war-1040x640.png',
             '05-live-socket-war-1440x900.png',
             '06-war-scale125.png', '07-war-scale150.png',
+            '08-war-hover-highlight.png',
             'font-report.txt', 'diagnostics.txt', 'runner-diagnostics.txt',
             'live-socket-report.txt', 'scale125-report.txt',
             'scale150-report.txt')

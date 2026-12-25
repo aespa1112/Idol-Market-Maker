@@ -249,6 +249,31 @@ public final class GameConfig {
         return clampDecision(company, cash, budget, 1.5, strategy, 0);
     }
 
+    // 特性化 AI 偏好（v7.17 選配 --ai=varied；預設基準 AI 不變）：
+    // 偏好策略、預算倍率、品質偏移，依各社被動設計。
+    private static final int[] VARIED_STRATEGY = {0, 1, 3, 2, 1, 1, 0, 2, 0, 3, 1};
+    private static final double[] VARIED_BUDGET_MULT =
+            {1.25, 0.9, 0.85, 1.1, 1.0, 1.05, 0.8, 1.0, 0.95, 0.85, 1.0};
+    private static final double[] VARIED_QUALITY_ADD =
+            {0.0, 0.4, 0.1, 0.3, 0.0, 0.0, 0.5, 0.0, 0.2, 0.3, -0.1};
+
+    /**
+     * 特性化 AI（選配模式）：依公司被動偏好出牌（如 FNC 偏世巡、
+     * Fantagio 偏數位主打、CUBE 以製作費減免拉高品質）。
+     * 僅伺服器以 --ai=varied 啟動時使用；預設基準 AI 校準不受影響。
+     */
+    public static Decision variedAiDecision(int company, int round, double cash) {
+        checkCompany(company);
+        int strategy = VARIED_STRATEGY[company];
+        if (cash < 5.0) {
+            return new Decision(0.0, 0.0, strategy, 1);
+        }
+        double budget = Math.min(37.0 * VARIED_BUDGET_MULT[company],
+                0.45 * cash * VARIED_BUDGET_MULT[company]);
+        double quality = Math.max(0.5, 1.5 + VARIED_QUALITY_ADD[company]);
+        return clampDecision(company, cash, budget, quality, strategy, 0);
+    }
+
     /**
      * 單席名目投入（v7.15 保底掛鉤定義）：budget + quality × 2.5 × stratCostMult，
      * 不乘 costRate（名目品質費）；eco（休團／強制重整）投入為 0。

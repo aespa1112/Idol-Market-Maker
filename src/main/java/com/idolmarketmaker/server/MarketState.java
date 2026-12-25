@@ -91,6 +91,17 @@ public final class MarketState {
     private final GameConfig.Decision[] nextRoundBuffer = new GameConfig.Decision[N];
     private final GameConfig.Decision[] lastDecisions = new GameConfig.Decision[N];
 
+    private volatile boolean variedAi;
+
+    /** v7.17 選配特性化 AI（預設 false＝基準 AI，校準不變）。 */
+    public void setVariedAi(boolean variedAi) {
+        this.variedAi = variedAi;
+    }
+
+    public boolean variedAi() {
+        return variedAi;
+    }
+
     public MarketState() {
         initSeasonFields();
     }
@@ -267,7 +278,8 @@ public final class MarketState {
                 d = lastDecisions[i];
             }
             if (d == null) {
-                d = GameConfig.aiDecision(i, round, cash[i]);
+                d = variedAi ? GameConfig.variedAiDecision(i, round, cash[i])
+                        : GameConfig.aiDecision(i, round, cash[i]);
             }
             d = GameConfig.clampDecision(i, cash[i], d.budget(), d.quality(),
                     d.strategyId(), d.ecoFlag());

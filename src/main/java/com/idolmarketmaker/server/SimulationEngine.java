@@ -368,11 +368,39 @@ return radius * Math.cos(theta);
 // 輔助
 // =====================================================================
 
+// 新聞頭條庫（正/負 × 輕微/重大各 5 組）：索引由既有 shock 值衍生，
+// 不新增 RNG 抽取，事件流序列與全部模擬數值逐值不變。
+private static final String[][] HEADLINES = {
+{"%s 新歌舞台直拍小幅出圈，粉絲熱度穩步升溫。",
+ "%s 成員綜藝片段登上熱搜，路人好感度上升。",
+ "%s 快閃活動口碑發酵，社群討論量增加。",
+ "%s 新造型話題延燒，粉絲信心回暖。",
+ "%s 幕後花絮釋出，核心粉絲黏著度提升。"},
+{"%s 音源空降破表登頂，市場信心同步飆升！",
+ "%s 世界巡演加場秒殺，海外粉絲熱度引爆！",
+ "%s 新專輯首日銷量刷新紀錄，話題全面爆發！",
+ "%s 國際頒獎典禮奪獎，品牌價值急升！",
+ "%s 全員直拍破千萬觀看，粉絲經濟全面引燃！"},
+{"%s 成員行程爭議引發討論，粉絲觀望中。",
+ "%s 新歌評價兩極，社群熱度略為降溫。",
+ "%s 活動延期消息傳出，市場信心小幅受挫。",
+ "%s 造型爭議登上論壇，輿情略顯負面。",
+ "%s 宣傳物料出包致歉，粉絲情緒受影響。"},
+{"%s 爆發重大負面輿情，市場信心重挫！",
+ "%s 舞台事故引發全網撻伐，粉絲大量流失！",
+ "%s 合約爭議全面爆發，股價信心崩跌！",
+ "%s 成員醜聞登上頭條，品牌形象嚴重受損！",
+ "%s 演唱會取消引發退票潮，輿情失控！"}
+};
+
 private static String buildHeadline(int target, double shock, boolean cjSecond) {
 String name = GameConfig.COMPANY_NAMES[target];
-String headline = (shock >= 0)
-? "" + name + " 正面話題發酵，粉絲熱度與市場信心同步飆升！"
-: "" + name + " 爆發負面輿情，市場信心受挫，粉絲觀望中。";
+int category = shock >= 0 ? (shock >= 0.55 ? 1 : 0) : (shock <= -0.55 ? 3 : 2);
+// shock 原為事件流均勻抽取 [-1.1,1.1]；以其小數擾動衍生索引，零新增抽取。
+double u = (shock + 1.1) / 2.2;
+double frac = (u * 997.0) % 1.0;
+int idx = Math.min(4, Math.max(0, (int) (frac * 5)));
+String headline = String.format(HEADLINES[category][idx], name);
 if (cjSecond) {
 headline += " CJ-Mnet ENM 專屬話題同步引爆！";
 }

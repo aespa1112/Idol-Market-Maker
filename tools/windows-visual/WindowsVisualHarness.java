@@ -1,3 +1,4 @@
+import com.idolmarketmaker.client.PriceChartView;
 import com.idolmarketmaker.client.WarRoomApp;
 import com.idolmarketmaker.server.MarketServer;
 import com.idolmarketmaker.common.GameConfig;
@@ -34,7 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>在同一 JVM 啟動 {@link WarRoomApp}，以 fabricated packets 直接驅動其
  * NetworkClient.Listener 回呼（不連 socket、無時序依賴、資料確定性公式產生），
- * 依序截大廳與戰情室於 1440x900、1100x700，並輸出字型證據報告。</p>
+ * 依序截大廳與戰情室於 1440x900、1040x640，並輸出字型證據報告。</p>
  *
  * <p>字型檢查預設嚴格：JavaFX Font families 必須含 "Microsoft JhengHei"，
  * 且 UI 實際解析字型須命中它，否則寫完報告後以 exit code 2 失敗，
@@ -187,13 +188,39 @@ public final class WindowsVisualHarness {
         settle();
         resizeScene(1440, 900);
         shot("01-lobby-1440x900.png");
-        resizeScene(1100, 700);
-        shot("02-lobby-1100x700.png");
+        resizeScene(1040, 640);
+        shot("02-lobby-1040x640.png");
         enterFabricatedWar();
         shot("03-war-1440x900.png");
-        resizeScene(1100, 700);
-        shot("04-war-1100x700.png");
+        resizeScene(1040, 640);
+        shot("04-war-1040x640.png");
+        // hover 浮動框 + 排行榜聯動高亮（程式化觸發同一繪圖路徑）。
+        resizeScene(1440, 900);
+        fx(() -> {
+            PriceChartView chart = findChart(stage.getScene().getRoot());
+            if (chart != null) {
+                chart.setHighlightedCompanyId(1);
+                chart.showHoverAtRound(4);
+            }
+        });
+        settle();
+        shot("08-war-hover-highlight.png");
         return 0;
+    }
+
+    private static PriceChartView findChart(Node node) {
+        if (node instanceof PriceChartView chart) {
+            return chart;
+        }
+        if (node instanceof Parent parent) {
+            for (Node child : parent.getChildrenUnmodifiable()) {
+                PriceChartView found = findChart(child);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private void enterFabricatedWar() throws Exception {

@@ -48,6 +48,10 @@ public final class Protocol {
     public static final int PKT_ERROR = 12;
     public static final int PKT_GAME_OVER = 13;
     public static final int PKT_HEARTBEAT = 14;
+    /** v7.17：主動返回大廳（C→S，空負載）。舊版伺服器回 ERR_INVALID_PARAM。 */
+    public static final int PKT_LEAVE = 15;
+    /** v7.17：PKT_JOIN 的 companyId 特殊值＝純觀戰（不佔席次）。 */
+    public static final int SPECTATOR_ID = -2;
 
     // ---- PKT_ERROR 錯誤碼（§5.1）----
     public static final int ERR_SEAT_TAKEN = 1;
@@ -90,11 +94,11 @@ public final class Protocol {
     // =====================================================================
 
     /**
-     * 組裝完整幀位元組。packetId 須在 1..14、payload 長度須 &le; 8192
+     * 組裝完整幀位元組。packetId 須在 1..15、payload 長度須 &le; 8192
      * （payload 為 null 視為空負載）。
      */
     public static byte[] encodeFrame(int packetId, byte[] payload) {
-        if (packetId < PKT_JOIN || packetId > PKT_HEARTBEAT) {
+        if (packetId < PKT_JOIN || packetId > PKT_LEAVE) {
             throw new IllegalArgumentException("packetId out of range: " + packetId);
         }
         int len = (payload == null) ? 0 : payload.length;
@@ -124,7 +128,7 @@ public final class Protocol {
     /**
      * 讀取一幀。幀首即 EOF（對端正常關閉）回傳 null；
      * 標頭或 payload 中途 EOF 拋 {@link EOFException}；
-     * payloadLen 不在 0..8192 或 packetId 不在 1..14 拋
+     * payloadLen 不在 0..8192 或 packetId 不在 1..15 拋
      * {@link ProtocolException}（ERR_INVALID_PARAM），且不配置超大陣列。
      */
     public static Frame readFrame(InputStream in) throws IOException {
@@ -143,7 +147,7 @@ public final class Protocol {
         }
         readFully(in, header, 4, 2);
         int packetId = ((header[4] & 0xFF) << 8) | (header[5] & 0xFF);
-        if (packetId < PKT_JOIN || packetId > PKT_HEARTBEAT) {
+        if (packetId < PKT_JOIN || packetId > PKT_LEAVE) {
             throw new ProtocolException(ERR_INVALID_PARAM,
                     "packetId out of range: " + packetId);
         }
@@ -215,7 +219,7 @@ public final class Protocol {
     // 各封包 record 與 encode/decode（欄位順序照 §5.2）
     // =====================================================================
 
-    /** PKT_JOIN：companyId 合法值 0..10 或 -1（隨機分配），值域由伺服器判定。 */
+    /** PKT_JOIN：companyId 0..10、-1 隨機分配、-2 純觀戰（v7.17），值域由伺服器判定。 */
     public record Join(int protoVer, int companyId, String playerName) {
     }
 
@@ -628,6 +632,18 @@ public final class Protocol {
         if (payload == null || payload.length != 0) {
             throw new ProtocolException(ERR_INVALID_PARAM,
                     "PKT_HEARTBEAT payload must be empty");
+        }
+    }
+
+    /** PKT_LEAVE（v7.17）：空負載，釋放席次（AI 接管）或結束觀戰，連線保留回大廳。 */
+    public static byte[] encodeLeave() {
+        return new byte[0];
+    }
+
+    public static void decodeLeave(byte[] payload) throws IOException {
+        if (payload == null || payload.length != 0) {
+            throw new ProtocolException(ERR_INVALID_PARAM,
+                    "PKT_LEAVE payload must be empty");
         }
     }
 

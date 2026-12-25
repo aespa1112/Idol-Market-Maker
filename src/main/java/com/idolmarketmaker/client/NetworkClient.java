@@ -168,6 +168,16 @@ public final class NetworkClient implements AutoCloseable {
                         Protocol.PROTOCOL_VERSION, companyId, playerName)));
     }
 
+    /** 送出 PKT_JOIN 觀戰（companyId=-2，不佔席次）。@return 是否已寫出 */
+    public boolean spectate(String playerName) {
+        return join(Protocol.SPECTATOR_ID, playerName);
+    }
+
+    /** 送出 PKT_LEAVE 主動返回大廳（連線保留）。@return 是否已寫出 */
+    public boolean leave() {
+        return sendFrame(generation, Protocol.PKT_LEAVE, Protocol.encodeLeave());
+    }
+
     /** 送出 PKT_DECISION。@return 幀是否已實際寫出（ACK 對照只登記成功者） */
     public boolean sendDecision(int companyId, float budget, float quality,
                                 int strategyId, int ecoFlag) {

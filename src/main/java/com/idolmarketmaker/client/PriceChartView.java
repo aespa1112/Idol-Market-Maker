@@ -66,6 +66,8 @@ public final class PriceChartView extends Region {
     private String fontFamily;
     private List<float[]> priceHistory = List.of();
     private int focusCompanyId = -1;
+    private int highlightedCompanyId = -1;
+    private int hoverRound = -1;
     private boolean top5Only;
 
     public PriceChartView() {
@@ -80,6 +82,8 @@ public final class PriceChartView extends Region {
             canvas.setHeight(Math.max(1, newH.doubleValue()));
             redraw();
         });
+        canvas.setOnMouseMoved(e -> updateHover(e.getX()));
+        canvas.setOnMouseExited(e -> showHoverAtRound(-1));
     }
 
     /** 設定繪圖字型家族（如 Microsoft JhengHei）；null 用系統預設。 */
@@ -136,6 +140,33 @@ public final class PriceChartView extends Region {
                 focusCompanyId, top5Only);
     }
 
+    /** 排行榜聯動高亮（次粗線）；-1 清除。高亮公司不受 top5Only 過濾。 */
+    public void setHighlightedCompanyId(int companyId) {
+        this.highlightedCompanyId = companyId;
+        redraw();
+    }
+
+    /** 顯示指定回合的 hover 參考線與股價浮動框；-1 隱藏。 */
+    public void showHoverAtRound(int round) {
+        this.hoverRound = round;
+        redraw();
+    }
+
+    private void updateHover(double mouseX) {
+        if (priceHistory.isEmpty()) {
+            showHoverAtRound(-1);
+            return;
+        }
+        double plotW = Math.max(10, canvas.getWidth() - MARGIN_LEFT - MARGIN_RIGHT);
+        int maxRound = Math.max(GameConfig.TOTAL_ROUNDS, priceHistory.size() - 1);
+        double ratio = (mouseX - MARGIN_LEFT) / plotW;
+        int round = (int) Math.round(ratio * maxRound);
+        round = Math.max(0, Math.min(priceHistory.size() - 1, round));
+        if (round != hoverRound) {
+            showHoverAtRound(round);
+        }
+    }
+
     private void redraw() {
         double width = canvas.getWidth();
         double height = canvas.getHeight();
@@ -167,15 +198,24 @@ public final class PriceChartView extends Region {
 
         drawGridAndAxes(gc, plotX, plotY, plotW, plotH, maxRound, minPrice, maxPrice);
 
-        // 先畫非 focus（半透明細線），最後畫 focus（粗線 + 標籤），確保焦點在最上層。
+        // 先畫非 focus（半透明細線），再畫排行榜高亮（次粗），最後 focus。
         for (int companyId : visible) {
-            if (companyId != focusCompanyId) {
-                drawSeries(gc, companyId, false, plotX, plotY, plotW, plotH,
+            if (companyId != focusCompanyId && companyId != highlightedCompanyId) {
+                drawSeries(gc, companyId, 0, plotX, plotY, plotW, plotH,
                         maxRound, minPrice, maxPrice);
             }
         }
+        if (highlightedCompanyId >= 0 && highlightedCompanyId != focusCompanyId
+                && visible.contains(highlightedCompanyId)) {
+            drawSeries(gc, highlightedCompanyId, 1, plotX, plotY, plotW, plotH,
+                    maxRound, minPrice, maxPrice);
+        }
         if (focusCompanyId >= 0 && visible.contains(focusCompanyId)) {
-            drawSeries(gc, focusCompanyId, true, plotX, plotY, plotW, plotH,
+            drawSeries(gc, focusCompanyId, 2, plotX, plotY, plotW, plotH,
+                    maxRound, minPrice, maxPrice);
+        }
+        if (hoverRound >= 0 && hoverRound < priceHistory.size()) {
+            drawHover(gc, visible, plotX, plotY, plotW, plotH,
                     maxRound, minPrice, maxPrice);
         }
     }
@@ -211,6 +251,10 @@ public final class PriceChartView extends Region {
         List<Integer> top = new ArrayList<>(ranked.subList(0, Math.min(5, ranked.size())));
         if (focusCompanyId >= 0 && focusCompanyId < n && !top.contains(focusCompanyId)) {
             top.add(focusCompanyId);
+        }
+        if (highlightedCompanyId >= 0 && highlightedCompanyId < n
+                && !top.contains(highlightedCompanyId)) {
+            top.add(highlightedCompanyId);
         }
         return top;
     }
@@ -294,15 +338,16 @@ public final class PriceChartView extends Region {
                 plotY + plotH + 30);
     }
 
-    private void drawSeries(GraphicsContext gc, int companyId, boolean focus,
+    private void drawSeries(GraphicsContext gc, int companyId, int emphasis,
                             double plotX, double plotY, double plotW, double plotH,
                             int maxRound, double minPrice, double maxPrice) {
+        boolean focus = emphasis == 2;
         Color base = colorFor(companyId);
-        Color color = focus ? base
+        Color color = emphasis > 0 ? base
                 : Color.color(base.getRed(), base.getGreen(), base.getBlue(), 110.0 / 255.0);
         gc.setStroke(color);
         gc.setFill(color);
-        gc.setLineWidth(focus ? 3.5 : 1.2);
+        gc.setLineWidth(focus ? 3.5 : emphasis == 1 ? 2.4 : 1.2);
         gc.setLineCap(StrokeLineCap.ROUND);
         gc.setLineJoin(StrokeLineJoin.ROUND);
 
@@ -336,7 +381,7 @@ public final class PriceChartView extends Region {
             return;
         }
         // 最新點圓點；focus 額外標示公司名 + 即時股價。
-        double r = focus ? 4 : 2;
+        double r = focus ? 4 : emphasis == 1 ? 3 : 2;
         gc.fillOval(lastX - r, lastY - r, r * 2, r * 2);
         if (focus) {
             String name = companyId < GameConfig.COMPANY_NAMES.length
@@ -355,6 +400,59 @@ public final class PriceChartView extends Region {
             gc.fillRoundRect(labelX - 4, labelY - 14, textW + 8, 20, 6, 6);
             gc.setFill(base);
             gc.fillText(label, labelX, labelY);
+        }
+    }
+
+    private void drawHover(GraphicsContext gc, List<Integer> visible,
+                           double plotX, double plotY, double plotW, double plotH,
+                           int maxRound, double minPrice, double maxPrice) {
+        float[] row = priceHistory.get(hoverRound);
+        if (row == null) {
+            return;
+        }
+        double x = xForRound(hoverRound, plotX, plotW, maxRound);
+        gc.setStroke(Color.web("#E8EAF0", 0.55));
+        gc.setLineWidth(1.0);
+        gc.strokeLine(x, plotY, x, plotY + plotH);
+        List<Integer> sorted = new ArrayList<>(visible);
+        sorted.sort((a, b) -> Float.compare(priceAt(row, b), priceAt(row, a)));
+        List<String> lines = new ArrayList<>();
+        lines.add("Round " + hoverRound);
+        for (int id : sorted) {
+            float v = priceAt(row, id);
+            if (Float.isFinite(v)) {
+                lines.add(String.format("%s  %.2f", GameConfig.COMPANY_NAMES[id], v));
+            }
+        }
+        Font f = font(11);
+        gc.setFont(f);
+        double w = 0;
+        for (String line : lines) {
+            w = Math.max(w, textWidth(line, f));
+        }
+        double boxW = w + 16;
+        double boxH = lines.size() * 15 + 10;
+        double boxX = x + 10;
+        if (boxX + boxW > canvas.getWidth() - 4) {
+            boxX = Math.max(4, x - boxW - 10);
+        }
+        double boxY = Math.max(4, Math.min(canvas.getHeight() - boxH - 4, plotY + 6));
+        gc.setFill(Color.color(0x12 / 255.0, 0x14 / 255.0, 0x1A / 255.0, 0.92));
+        gc.fillRoundRect(boxX, boxY, boxW, boxH, 8, 8);
+        gc.setStroke(GRID);
+        gc.strokeRoundRect(boxX, boxY, boxW, boxH, 8, 8);
+        for (int i = 0; i < lines.size(); i++) {
+            gc.setFill(i == 0 ? Color.web("#E8EAF0") : AXIS_TEXT);
+            gc.fillText(lines.get(i), boxX + 8, boxY + 18 + i * 15);
+        }
+        // hover 回合各可見公司點位
+        for (int id : visible) {
+            float v = priceAt(row, id);
+            if (Float.isFinite(v)) {
+                double y = yForPrice(v, plotY, plotH, minPrice, maxPrice);
+                gc.setFill(colorFor(id));
+                gc.fillOval(x - 2.5, y - 2.5, 5, 5);
+            }
         }
     }
 

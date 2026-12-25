@@ -39,6 +39,7 @@ public final class TestMain {
         stateTests();
         engineTests();
         serverTests();
+        spectatorLeaveTests();
         networkClientTests();
         System.out.printf("%nTests: %d passed, %d failed, %d total%n",
                 passed, failed, passed + failed);
@@ -111,6 +112,8 @@ public final class TestMain {
         check("gameOver payload 132B", Protocol.encodeGameOver(new Protocol.GameOver(
                 new int[11], prices, revenues)).length == 132);
         check("heartbeat payload 0B", Protocol.encodeHeartbeat().length == 0);
+        check("leave payload 0B packet 15", Protocol.encodeLeave().length == 0
+                && Protocol.PKT_LEAVE == 15 && Protocol.SPECTATOR_ID == -2);
 
         Protocol.NewsEvent news = Protocol.decodeNewsEvent(Protocol.encodeNewsEvent(
                 new Protocol.NewsEvent(5, "快訊")));
@@ -188,6 +191,12 @@ public final class TestMain {
     // ---------- 成本裁剪 ----------
 
     private static void configTests() {
+        // 特性化 AI 選配：偏好策略正確、基準 AI 不變
+        check("varied AI FNC prefers tour", GameConfig.variedAiDecision(7, 1, 100).strategyId() == 2);
+        check("varied AI Fantagio prefers digital", GameConfig.variedAiDecision(10, 1, 100).strategyId() == 1);
+        check("varied AI CUBE higher quality", GameConfig.variedAiDecision(6, 1, 100).quality() > 1.5);
+        check("baseline AI unchanged", GameConfig.aiDecision(7, 1, 100).budget() == 37.0
+                && GameConfig.aiDecision(7, 1, 100).quality() == 1.5);
         Decision clamped = GameConfig.clampDecision(0, 50, 60, 1.5, 0, 0);
         checkClose("budget>cash clamps budget", clamped.budget(), 46.25, 1e-9);
         checkClose("budget>cash keeps quality", clamped.quality(), 1.5, 1e-9);
@@ -386,6 +395,25 @@ public final class TestMain {
                     1, 1, decisions, prevShare, false, true);
             check("events disabled zero shock",
                     Arrays.stream(noEvents.newsShock()).allMatch(v -> v == 0));
+
+            // 頭條庫擴充不得改變數值：golden 值為擴充前（v7.16）同 seed 實測。
+            Decision[] goldenDecisions = new Decision[11];
+            for (int i = 0; i < 11; i++) {
+                goldenDecisions[i] = GameConfig.aiDecision(i, 3, 100);
+            }
+            SimulationEngine.Result golden = engine.simulate(
+                    42, 3, goldenDecisions, prevShare, false, true, false);
+            checkClose("headline expansion numeric golden rev0",
+                    golden.revenues()[0], 54.106200335025, 1e-9);
+            checkClose("headline expansion numeric golden exit",
+                    golden.exitRate(), 0.065968984179, 1e-12);
+            java.util.Set<String> headlines = new java.util.HashSet<>();
+            for (long g = 1; g <= 40; g++) {
+                headlines.add(engine.simulate(g, 2, goldenDecisions, prevShare,
+                        false, true, false).headline());
+            }
+            check("headline library variety (" + headlines.size() + " distinct)",
+                    headlines.size() >= 8);
         }
     }
 
@@ -615,6 +643,88 @@ public final class TestMain {
             check("shutdown broadcast", shutdownErr != null);
             guest.close();
             third.close();
+        }
+    }
+
+    private static void spectatorLeaveTests() throws Exception {
+        try (MarketServer server = new MarketServer(0, 2, 1500, 500)) {
+            server.start();
+            int port = server.boundPort();
+            RawClient host = new RawClient(port);
+            host.send(Protocol.PKT_JOIN,
+                    Protocol.encodeJoin(new Protocol.Join(1, 3, "host")));
+            check("spectator test host join", host.await(
+                    f -> f.packetId() == Protocol.PKT_JOIN_RESULT, 3000) != null);
+            RawClient guest = new RawClient(port);
+            guest.send(Protocol.PKT_JOIN,
+                    Protocol.encodeJoin(new Protocol.Join(1, 5, "guest")));
+            check("spectator test guest join", guest.await(
+                    f -> f.packetId() == Protocol.PKT_JOIN_RESULT, 3000) != null);
+
+            RawClient spec = new RawClient(port);
+            spec.send(Protocol.PKT_JOIN, Protocol.encodeJoin(
+                    new Protocol.Join(1, Protocol.SPECTATOR_ID, "spec")));
+            Protocol.Frame specResult = spec.await(
+                    f -> f.packetId() == Protocol.PKT_JOIN_RESULT, 3000);
+            check("spectator join result -2", specResult != null
+                    && Protocol.decodeJoinResult(specResult.payload()).assignedId() == -2);
+            check("spectator receives round start", spec.await(
+                    f -> f.packetId() == Protocol.PKT_ROUND_START, 3000) != null);
+
+            spec.send(Protocol.PKT_DECISION, Protocol.encodeDecision(
+                    new Protocol.DecisionPacket(0, 37f, 1.5f, 0, 0)));
+            Protocol.Frame specErr = spec.await(
+                    f -> f.packetId() == Protocol.PKT_ERROR, 3000);
+            check("spectator decision rejected", specErr != null
+                    && Protocol.decodeError(specErr.payload()).errorCode()
+                    == Protocol.ERR_INVALID_PARAM);
+
+            guest.send(Protocol.PKT_CHAT,
+                    Protocol.encodeChat(new Protocol.Chat(5, "hi spec")));
+            check("spectator receives chat", spec.await(
+                    f -> f.packetId() == Protocol.PKT_CHAT, 3000) != null);
+            check("spectator receives market tick", spec.await(
+                    f -> f.packetId() == Protocol.PKT_MARKET_TICK, 8000) != null);
+
+            // 房主主動返回大廳：房主移交 guest，席次釋放可重加入
+            host.send(Protocol.PKT_LEAVE, Protocol.encodeLeave());
+            Protocol.Frame left = guest.await(f -> {
+                if (f.packetId() != Protocol.PKT_PLAYER_LEFT) {
+                    return false;
+                }
+                try {
+                    return Protocol.decodePlayerLeft(f.payload()).companyId() == 3;
+                } catch (IOException e) {
+                    return false;
+                }
+            }, 3000);
+            check("host leave transfers host", left != null
+                    && Protocol.decodePlayerLeft(left.payload()).newHostId() == 5);
+            host.send(Protocol.PKT_JOIN,
+                    Protocol.encodeJoin(new Protocol.Join(1, 3, "host")));
+            Protocol.Frame rejoined = host.await(
+                    f -> f.packetId() == Protocol.PKT_JOIN_RESULT, 3000);
+            check("leave then rejoin same seat", rejoined != null
+                    && Protocol.decodeJoinResult(rejoined.payload()).assignedId() == 3);
+
+            // 觀戰者返回大廳後可改加入席次
+            spec.send(Protocol.PKT_LEAVE, Protocol.encodeLeave());
+            spec.send(Protocol.PKT_JOIN,
+                    Protocol.encodeJoin(new Protocol.Join(1, 7, "spec")));
+            Protocol.Frame specJoined = spec.await(f -> {
+                if (f.packetId() != Protocol.PKT_JOIN_RESULT) {
+                    return false;
+                }
+                try {
+                    return Protocol.decodeJoinResult(f.payload()).assignedId() == 7;
+                } catch (IOException e) {
+                    return false;
+                }
+            }, 3000);
+            check("spectator leave then join seat", specJoined != null);
+            host.close();
+            guest.close();
+            spec.close();
         }
     }
 
