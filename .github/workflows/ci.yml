@@ -1,0 +1,35 @@
+# 一般 CI：push 與 pull_request 都跑（不過濾路徑），編譯主程式（含
+# JavaFX GUI）與測試，執行 TestMain 全套。JavaFX 21.0.6 由 pom.xml
+# 既有依賴經 Maven 取得，版本與產品一致。
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Compile app and tests
+        run: |
+          mvn -B -q compile org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
+            "-Dmdep.outputFile=target/cp.txt" "-DincludeScope=runtime"
+          CP=$(cat target/cp.txt)
+          mkdir -p target/test-classes
+          javac -encoding UTF-8 -cp "target/classes:$CP" -d target/test-classes \
+            $(find src/test -name "*.java")
+      - name: Run full test suite (TestMain)
+        run: |
+          CP=$(cat target/cp.txt)
+          FX=$(echo "$CP" | tr ':' '\n' | grep -E 'javafx-(base|graphics|controls)-' | paste -sd: -)
+          echo "javafxModulePath=$FX"
+          java -Xmx1G "-Djava.net.preferIPv4Stack=true" \
+            --module-path "$FX" --add-modules javafx.controls \
+            -cp "target/test-classes:target/classes:$CP" \
+            com.idolmarketmaker.TestMain

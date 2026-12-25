@@ -1,6 +1,8 @@
 import com.idolmarketmaker.client.WarRoomApp;
+import com.idolmarketmaker.server.MarketServer;
 import com.idolmarketmaker.common.GameConfig;
 import com.idolmarketmaker.common.Protocol;
+import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.scene.Node;
 import javafx.scene.Parent;
@@ -9,7 +11,9 @@ import javafx.scene.control.Label;
 import javafx.scene.image.PixelReader;
 import javafx.scene.image.WritableImage;
 import javafx.scene.text.Font;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
+import javafx.stage.Window;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -38,7 +42,15 @@ import java.util.concurrent.atomic.AtomicReference;
  * （如 Linux Xvfb 無正黑體）dry-run 驗流程，報告會明示 dry-run 模式；
  * GitHub Windows workflow 不傳此參數。</p>
  *
- * <p>用法：{@code WindowsVisualHarness --out=<目錄> [--allow-missing-jhenghei]}</p>
+ * <p>模式：{@code --mode=fabricated}（預設，01–04）、
+ * {@code --mode=live-socket}（同 JVM 起 MarketServer，WarRoomApp 以
+ * --host/--port/--name/--join 真 socket 加入，截 05）、
+ * {@code --mode=scale --expect-scale=1.25 --shot=06-war-scale125.png}
+ * （配合 {@code -Dglass.win.uiScale}，驗 outputScale 證據，未生效
+ * exit 3 不截圖）。</p>
+ *
+ * <p>用法：{@code WindowsVisualHarness --out=<目錄> [--mode=...]
+ * [--allow-missing-jhenghei] [--report=<檔名>]}</p>
  */
 public final class WindowsVisualHarness {
 
@@ -49,35 +61,61 @@ public final class WindowsVisualHarness {
 
     private final Path outDir;
     private final boolean allowMissingFont;
+    private final String mode;
+    private final double expectScale;
+    private final String shotName;
+    private final String reportName;
     private final List<String> diag = new ArrayList<>();
     private final List<String> fontReport = new ArrayList<>();
 
     private WarRoomApp app;
     private Stage stage;
 
-    private WindowsVisualHarness(Path outDir, boolean allowMissingFont) {
+    private WindowsVisualHarness(Path outDir, boolean allowMissingFont,
+                                 String mode, double expectScale,
+                                 String shotName, String reportName) {
         this.outDir = outDir;
         this.allowMissingFont = allowMissingFont;
+        this.mode = mode;
+        this.expectScale = expectScale;
+        this.shotName = shotName;
+        this.reportName = reportName;
     }
 
     public static void main(String[] args) throws Exception {
         System.setProperty("java.awt.headless", "true");
         Path out = Path.of("windows-visual-out");
         boolean allowMissing = false;
+        String mode = "fabricated";
+        double expectScale = 0;
+        String shotName = null;
+        String reportName = null;
         for (String arg : args) {
             if (arg.startsWith("--out=")) {
                 out = Path.of(arg.substring("--out=".length()));
             } else if (arg.equals("--allow-missing-jhenghei")) {
                 allowMissing = true;
+            } else if (arg.startsWith("--mode=")) {
+                mode = arg.substring("--mode=".length());
+            } else if (arg.startsWith("--expect-scale=")) {
+                expectScale = Double.parseDouble(
+                        arg.substring("--expect-scale=".length()));
+            } else if (arg.startsWith("--shot=")) {
+                shotName = arg.substring("--shot=".length());
+            } else if (arg.startsWith("--report=")) {
+                reportName = arg.substring("--report=".length());
             } else {
                 System.err.println("unknown argument: " + arg);
                 System.err.println("usage: WindowsVisualHarness --out=<dir>"
-                        + " [--allow-missing-jhenghei]");
+                        + " [--mode=fabricated|live-socket|scale]"
+                        + " [--expect-scale=N --shot=<png>]"
+                        + " [--report=<file>] [--allow-missing-jhenghei]");
                 System.exit(1);
             }
         }
         Files.createDirectories(out);
-        WindowsVisualHarness harness = new WindowsVisualHarness(out, allowMissing);
+        WindowsVisualHarness harness = new WindowsVisualHarness(
+                out, allowMissing, mode, expectScale, shotName, reportName);
         int code;
         try {
             code = harness.run();
@@ -101,25 +139,49 @@ public final class WindowsVisualHarness {
         diag.add("mode=" + (allowMissingFont
                 ? "dry-run-allow-missing-jhenghei" : "strict"));
 
-        startApp();
-        boolean fontOk = checkFonts();
-        if (!fontOk && !allowMissingFont) {
-            fontReport.add("result=FAIL: " + REQUIRED_FONT
-                    + " not resolved by JavaFX/UI; refusing to screenshot"
-                    + " with a substitute font");
-            System.err.println("ERROR: " + REQUIRED_FONT
-                    + " missing or not resolved; see font-report.txt");
-            return 2;
+        diag.add("harness.mode=" + mode);
+        MarketServer server = null;
+        try {
+            if (mode.equals("live-socket")) {
+                server = new MarketServer(0, 2, 30_000, 5_000);
+                server.start();
+                diag.add("live.serverPort=" + server.boundPort());
+                startLiveApp(server.boundPort());
+            } else {
+                startApp();
+            }
+            boolean fontOk = checkFonts();
+            if (!fontOk && !allowMissingFont) {
+                fontReport.add("result=FAIL: " + REQUIRED_FONT
+                        + " not resolved by JavaFX/UI; refusing to screenshot"
+                        + " with a substitute font");
+                System.err.println("ERROR: " + REQUIRED_FONT
+                        + " missing or not resolved; see font report");
+                return 2;
+            }
+            if (!fontOk) {
+                fontReport.add("result=DRY-RUN: font check bypassed by"
+                        + " --allow-missing-jhenghei; screenshots are flow"
+                        + " evidence only, not Windows font evidence");
+            } else {
+                fontReport.add("result=PASS: " + REQUIRED_FONT
+                        + " present and resolved by UI labels");
+            }
+            return switch (mode) {
+                case "fabricated" -> runFabricated();
+                case "live-socket" -> runLiveSocket();
+                case "scale" -> runScale();
+                default -> throw new IllegalArgumentException(
+                        "unknown mode: " + mode);
+            };
+        } finally {
+            if (server != null) {
+                server.close();
+            }
         }
-        if (!fontOk) {
-            fontReport.add("result=DRY-RUN: font check bypassed by"
-                    + " --allow-missing-jhenghei; screenshots are flow"
-                    + " evidence only, not Windows font evidence");
-        } else {
-            fontReport.add("result=PASS: " + REQUIRED_FONT
-                    + " present and resolved by UI labels");
-        }
+    }
 
+    private int runFabricated() throws Exception {
         // 大廳：fabricated 席次（房主 + 一名真人 + 一席 AI 接管）。
         fx(() -> app.onLobbyState(lobbyState()));
         settle();
@@ -127,8 +189,14 @@ public final class WindowsVisualHarness {
         shot("01-lobby-1440x900.png");
         resizeScene(1100, 700);
         shot("02-lobby-1100x700.png");
+        enterFabricatedWar();
+        shot("03-war-1440x900.png");
+        resizeScene(1100, 700);
+        shot("04-war-1100x700.png");
+        return 0;
+    }
 
-        // 戰情室：加入為房主（Round 6 進行中）、決策 ACK、快訊與聊天。
+    private void enterFabricatedWar() throws Exception {
         resizeScene(1440, 900);
         fx(() -> {
             app.onJoinResult(joinResult());
@@ -142,9 +210,76 @@ public final class WindowsVisualHarness {
         // 等「尚未連線，決策未送出」暫態提示（3 秒）消失再截，避免遮住版面判讀。
         Thread.sleep(3400);
         settle();
-        shot("03-war-1440x900.png");
-        resizeScene(1100, 700);
-        shot("04-war-1100x700.png");
+    }
+
+    /**
+     * 真 socket：WarRoomApp 已以 --join=0 連上同 JVM 的 MarketServer。
+     * 確定性等待 UI 狀態（Round 1 標籤、操盤標籤、決策 ACK），
+     * 逾時印出當下所有 Label 文字診斷並失敗，不用固定 sleep 硬等。
+     */
+    private int runLiveSocket() throws Exception {
+        List<String> labels = waitForLabels(20_000, texts ->
+                texts.stream().anyMatch(t -> t.startsWith("Round 1 /"))
+                        && texts.stream().anyMatch(t -> t.startsWith("操盤："))
+                        && texts.stream().anyMatch(
+                                t -> t.startsWith("決策已接受（Round 1）")));
+        diag.add("live.joined=true");
+        diag.add("live.roundLabel=" + labels.stream()
+                .filter(t -> t.startsWith("Round ")).findFirst().orElse("?"));
+        diag.add("live.ackLabel=" + labels.stream()
+                .filter(t -> t.startsWith("決策已接受")).findFirst().orElse("?"));
+        resizeScene(1440, 900);
+        settle();
+        shot("05-live-socket-war-1440x900.png");
+        return 0;
+    }
+
+    /**
+     * DPI 縮放模擬：workflow 以 -Dglass.win.uiScale 啟動本模式。
+     * 先驗 outputScale 證據與期望相符（容差 0.02），未生效 exit 3
+     * 不截圖；生效才以有效工作區邏輯尺寸（1440/scale × 900/scale，
+     * 受視窗最小尺寸約束時記錄實際 Scene 尺寸）截戰情室。
+     */
+    private int runScale() throws Exception {
+        if (expectScale <= 0 || shotName == null) {
+            throw new IllegalArgumentException(
+                    "scale mode needs --expect-scale and --shot");
+        }
+        enterFabricatedWar();
+        double[] scales = new double[4];
+        fx(() -> {
+            scales[0] = stage.getOutputScaleX();
+            scales[1] = stage.getOutputScaleY();
+            scales[2] = Screen.getPrimary().getOutputScaleX();
+            scales[3] = Screen.getPrimary().getOutputScaleY();
+        });
+        diag.add("scale.expect=" + expectScale);
+        diag.add("scale.glassWinUiScaleProp="
+                + System.getProperty("glass.win.uiScale"));
+        diag.add("scale.stageOutputScale=" + scales[0] + "x" + scales[1]);
+        diag.add("scale.screenOutputScale=" + scales[2] + "x" + scales[3]);
+        boolean effective = Math.abs(scales[0] - expectScale) <= 0.02
+                && Math.abs(scales[1] - expectScale) <= 0.02;
+        diag.add("scale.effective=" + effective);
+        if (!effective) {
+            System.err.println("ERROR: uiScale not effective: expect="
+                    + expectScale + " stageOutputScale="
+                    + scales[0] + "x" + scales[1]
+                    + "; refusing to pass off an unscaled screenshot");
+            return 3;
+        }
+        int logicalW = (int) Math.round(1440 / expectScale);
+        int logicalH = (int) Math.round(900 / expectScale);
+        diag.add("scale.targetLogicalScene=" + logicalW + "x" + logicalH);
+        resizeScene(logicalW, logicalH);
+        double[] sceneSize = new double[2];
+        fx(() -> {
+            sceneSize[0] = stage.getScene().getWidth();
+            sceneSize[1] = stage.getScene().getHeight();
+        });
+        diag.add("scale.actualLogicalScene="
+                + sceneSize[0] + "x" + sceneSize[1]);
+        shot(shotName);
         return 0;
     }
 
@@ -270,6 +405,82 @@ public final class WindowsVisualHarness {
         settle();
     }
 
+    /**
+     * 以 Application.launch 真啟動參數啟動 WarRoomApp（--join 直接加入），
+     * 再由 Window 清單取得 Stage；launch 阻塞於專屬執行緒，main 以
+     * System.exit 結束整個 harness JVM。
+     */
+    private void startLiveApp(int port) throws Exception {
+        Platform.setImplicitExit(false);
+        Thread launcher = new Thread(() -> Application.launch(WarRoomApp.class,
+                "--host=127.0.0.1", "--port=" + port,
+                "--name=視覺驗證", "--join=0"), "warroom-launch");
+        launcher.setDaemon(true);
+        launcher.start();
+        long deadline = System.currentTimeMillis() + 30_000;
+        while (System.currentTimeMillis() < deadline) {
+            AtomicReference<Stage> found = new AtomicReference<>();
+            try {
+                fx(() -> {
+                    for (Window w : Window.getWindows()) {
+                        if (w instanceof Stage st && st.getScene() != null) {
+                            found.set(st);
+                        }
+                    }
+                });
+            } catch (Exception ignored) {
+                // FX toolkit 尚未就緒，繼續輪詢。
+            }
+            if (found.get() != null) {
+                stage = found.get();
+                settle();
+                return;
+            }
+            Thread.sleep(200);
+        }
+        throw new IllegalStateException(
+                "WarRoomApp stage did not appear within 30s");
+    }
+
+    private interface LabelCondition {
+        boolean test(List<String> texts);
+    }
+
+    /** 輪詢 Scene 內所有 Label 文字直到條件成立；逾時附診斷失敗。 */
+    private List<String> waitForLabels(long timeoutMs, LabelCondition cond)
+            throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        List<String> last = List.of();
+        while (System.currentTimeMillis() < deadline) {
+            AtomicReference<List<String>> ref = new AtomicReference<>();
+            fx(() -> {
+                List<String> texts = new ArrayList<>();
+                collectLabelTexts(stage.getScene().getRoot(), texts);
+                ref.set(texts);
+            });
+            last = ref.get();
+            if (cond.test(last)) {
+                return last;
+            }
+            Thread.sleep(200);
+        }
+        diag.add("live.timeoutLabels=" + String.join(" | ", last));
+        throw new IllegalStateException("timed out after " + timeoutMs
+                + "ms waiting for live-socket UI state; labels=" + last);
+    }
+
+    private static void collectLabelTexts(Node node, List<String> texts) {
+        if (node instanceof Label label && label.getText() != null
+                && !label.getText().isBlank()) {
+            texts.add(label.getText());
+        }
+        if (node instanceof Parent parent) {
+            for (Node child : parent.getChildrenUnmodifiable()) {
+                collectLabelTexts(child, texts);
+            }
+        }
+    }
+
     private interface FxAction {
         void run() throws Exception;
     }
@@ -353,10 +564,17 @@ public final class WindowsVisualHarness {
 
     private void writeReports() {
         try {
-            Files.write(outDir.resolve("font-report.txt"), fontReport,
-                    StandardCharsets.UTF_8);
-            Files.write(outDir.resolve("diagnostics.txt"), diag,
-                    StandardCharsets.UTF_8);
+            if (reportName != null) {
+                List<String> all = new ArrayList<>(diag);
+                all.addAll(fontReport);
+                Files.write(outDir.resolve(reportName), all,
+                        StandardCharsets.UTF_8);
+            } else {
+                Files.write(outDir.resolve("font-report.txt"), fontReport,
+                        StandardCharsets.UTF_8);
+                Files.write(outDir.resolve("diagnostics.txt"), diag,
+                        StandardCharsets.UTF_8);
+            }
         } catch (Exception e) {
             System.err.println("failed to write reports: " + e);
         }
