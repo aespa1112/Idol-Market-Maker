@@ -349,8 +349,13 @@ public final class Protocol {
         return new LobbyState(hostCompanyId, seatType, playerNames);
     }
 
-    /** PKT_ROUND_START（payload 8B）。 */
-    public record RoundStart(int round, int windowMs) {
+    /**
+     * PKT_ROUND_START（payload 12B，v7.16 起含 activeMode）。
+     * activeMode 為本回合實際生效的算力模式（0 單核／1 多核），
+     * 使非房主與中途加入者在回合開始即同步模式標籤，
+     * 不必等 PKT_MARKET_TICK 才修正。
+     */
+    public record RoundStart(int round, int windowMs, int activeMode) {
     }
 
     public static byte[] encodeRoundStart(RoundStart p) {
@@ -358,12 +363,13 @@ public final class Protocol {
         return build(out -> {
             out.writeInt(p.round());
             out.writeInt(p.windowMs());
+            out.writeInt(p.activeMode());
         });
     }
 
     public static RoundStart decodeRoundStart(byte[] payload) throws IOException {
-        DataInputStream in = openFixed(payload, 8, "PKT_ROUND_START");
-        RoundStart p = new RoundStart(in.readInt(), in.readInt());
+        DataInputStream in = openFixed(payload, 12, "PKT_ROUND_START");
+        RoundStart p = new RoundStart(in.readInt(), in.readInt(), in.readInt());
         requireFullyConsumed(in);
         return p;
     }

@@ -11,12 +11,12 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.util.Objects;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import javax.swing.SwingUtilities;
 
 /**
  * Client 端 TCP 連線管理（規格 §2.1、§5）。
@@ -25,11 +25,12 @@ import javax.swing.SwingUtilities;
  * <ul>
  *   <li><b>Reader 執行緒</b>：阻塞 {@link Protocol#readFrame} 迴圈。
  *       {@code PKT_HEARTBEAT} 直接在此執行緒處理（重置
- *       {@link #lastHeartbeatAt()}），不通知 listener、不經 EDT，
- *       避免 EDT 繪圖忙碌時延遲心跳處理導致誤判逾時（§2.1）。</li>
- *   <li><b>非心跳封包</b>：decode 後統一以
- *       {@link SwingUtilities#invokeLater} 派送至 EDT 再呼叫 listener，
- *       因此 listener 的所有回呼（除無）都在 EDT 上執行，UI 更新免再轉派。</li>
+ *       {@link #lastHeartbeatAt()}），不通知 listener、不經 UI 執行緒，
+ *       避免 UI 繪圖忙碌時延遲心跳處理導致誤判逾時（§2.1）。</li>
+ *   <li><b>非心跳封包</b>：decode 後統一經建構子注入的 UI 派送器
+ *       （JavaFX GUI 傳 {@code Platform::runLater}）呼叫 listener，
+ *       因此 listener 的所有回呼都在 UI 執行緒上執行，UI 更新免再轉派。
+ *       本類別不依賴任何 UI toolkit，server／測試維持零依賴。</li>
  *   <li><b>Heartbeat 排程器</b>：每 {@link GameConfig#HEARTBEAT_MS} 送出
  *       {@code PKT_HEARTBEAT}，維持大廳／休賽期間連線活性。</li>
  *   <li><b>寫出</b>：所有送出（含心跳）共用同一把鎖，避免多執行緒幀交錯。</li>
@@ -37,12 +38,12 @@ import javax.swing.SwingUtilities;
  *
  * <p>斷線通知：非主動 {@link #close()} 的斷線（EOF、SoTimeout、IO 錯誤、
  * 封包解析失敗、寫出失敗）只通知 {@link Listener#onDisconnected} 一次，
- * 且在 EDT 上呼叫。主動 close 不通知。同一實例可重複 connect（斷線後重連），
+ * 且經 UI 派送器呼叫。主動 close 不通知。同一實例可重複 connect（斷線後重連），
  * 以 generation 計數隔離舊連線的 reader／排程，避免舊執行緒誤報新連線斷線。</p>
  */
 public final class NetworkClient implements AutoCloseable {
 
-    /** 連線事件回呼；所有方法皆在 Swing EDT 上呼叫。 */
+    /** 連線事件回呼；所有方法皆經 UI 派送器呼叫（GUI 即 FX Application Thread）。 */
     public interface Listener {
         default void onJoinResult(Protocol.JoinResult result) {
         }
@@ -74,7 +75,7 @@ public final class NetworkClient implements AutoCloseable {
         default void onGameOver(Protocol.GameOver gameOver) {
         }
 
-        /** 非主動斷線時呼叫一次（EDT 上）。主動 {@link #close()} 不觸發。 */
+        /** 非主動斷線時呼叫一次（經 UI 派送器）。主動 {@link #close()} 不觸發。 */
         default void onDisconnected(String reason) {
         }
     }
@@ -82,6 +83,7 @@ public final class NetworkClient implements AutoCloseable {
     private static final int CONNECT_TIMEOUT_MS = 5_000;
 
     private final Listener listener;
+    private final Executor uiDispatcher;
     private final Object writeLock = new Object();
     private final Object stateLock = new Object();
 
@@ -97,14 +99,24 @@ public final class NetworkClient implements AutoCloseable {
     private volatile long lastHeartbeatAt;
     private final AtomicBoolean disconnectNotified = new AtomicBoolean(true);
 
-    public NetworkClient(Listener listener) {
+    /**
+     * @param uiDispatcher 將 listener 回呼派送至 UI 執行緒的執行器，
+     *                     JavaFX GUI 傳 {@code Platform::runLater}
+     */
+    public NetworkClient(Listener listener, Executor uiDispatcher) {
         this.listener = Objects.requireNonNull(listener, "listener");
+        this.uiDispatcher = Objects.requireNonNull(uiDispatcher, "uiDispatcher");
+    }
+
+    /** 無 UI 時使用：回呼直接在 reader 執行緒執行（測試／主控台 client）。 */
+    public NetworkClient(Listener listener) {
+        this(listener, Runnable::run);
     }
 
     /**
      * 建立 TCP 連線並啟動 reader 執行緒與心跳排程。
      * 若已有連線，先靜默關閉舊連線（不通知 onDisconnected）再連新連線。
-     * 本方法會阻塞至連線完成或逾時（5 秒），呼叫端不應在 EDT 上呼叫。
+     * 本方法會阻塞至連線完成或逾時（5 秒），呼叫端不應在 UI 執行緒上呼叫。
      */
     public void connect(String host, int port) throws IOException {
         Objects.requireNonNull(host, "host");
@@ -145,30 +157,34 @@ public final class NetworkClient implements AutoCloseable {
         }
     }
 
-    /** 送出 PKT_JOIN；companyId = -1 表示隨機分配。未連線時無動作。 */
-    public void join(int companyId, String playerName) {
-        sendFrame(generation, Protocol.PKT_JOIN,
+    /**
+     * 送出 PKT_JOIN；companyId = -1 表示隨機分配。
+     * @return 幀是否已實際寫出；false 表示未連線或寫出失敗，
+     *         呼叫端不得假設加入進行中（舊版 void 會讓 UI 卡在 joining）
+     */
+    public boolean join(int companyId, String playerName) {
+        return sendFrame(generation, Protocol.PKT_JOIN,
                 Protocol.encodeJoin(new Protocol.Join(
                         Protocol.PROTOCOL_VERSION, companyId, playerName)));
     }
 
-    /** 送出 PKT_DECISION。未連線時無動作。 */
-    public void sendDecision(int companyId, float budget, float quality,
-                             int strategyId, int ecoFlag) {
-        sendFrame(generation, Protocol.PKT_DECISION,
+    /** 送出 PKT_DECISION。@return 幀是否已實際寫出（ACK 對照只登記成功者） */
+    public boolean sendDecision(int companyId, float budget, float quality,
+                                int strategyId, int ecoFlag) {
+        return sendFrame(generation, Protocol.PKT_DECISION,
                 Protocol.encodeDecision(new Protocol.DecisionPacket(
                         companyId, budget, quality, strategyId, ecoFlag)));
     }
 
-    /** 送出 PKT_CHAT；senderCompanyId 必須等於自身 assignedId。未連線時無動作。 */
-    public void sendChat(int senderCompanyId, String message) {
-        sendFrame(generation, Protocol.PKT_CHAT,
+    /** 送出 PKT_CHAT；senderCompanyId 必須等於自身 assignedId。@return 是否已寫出 */
+    public boolean sendChat(int senderCompanyId, String message) {
+        return sendFrame(generation, Protocol.PKT_CHAT,
                 Protocol.encodeChat(new Protocol.Chat(senderCompanyId, message)));
     }
 
-    /** 送出 PKT_MODE_SWITCH（僅房主有效）；parallelMode 0 單核／1 多核。未連線時無動作。 */
-    public void sendModeSwitch(int parallelMode) {
-        sendFrame(generation, Protocol.PKT_MODE_SWITCH,
+    /** 送出 PKT_MODE_SWITCH（僅房主有效）；parallelMode 0 單核／1 多核。@return 是否已寫出 */
+    public boolean sendModeSwitch(int parallelMode) {
+        return sendFrame(generation, Protocol.PKT_MODE_SWITCH,
                 Protocol.encodeModeSwitch(new Protocol.ModeSwitch(parallelMode)));
     }
 
@@ -224,21 +240,30 @@ public final class NetworkClient implements AutoCloseable {
 
     /**
      * 同步寫出一幀。寫出失敗視為斷線（通知一次）。
-     * gen 與目前世代不符（舊連線的殘留排程）時直接忽略。
+     * gen 與目前世代不符（舊連線的殘留排程）時直接忽略並回 false。
+     * 取得 writeLock 後重檢世代與 target：檢查與寫出之間若已斷線重連，
+     * 不得把新決策／聊天寫進舊 socket 後假裝成功。
      */
-    private void sendFrame(int gen, int packetId, byte[] payload) {
+    private boolean sendFrame(int gen, int packetId, byte[] payload) {
         OutputStream target;
         synchronized (stateLock) {
             if (gen != generation || !connected || out == null) {
-                return;
+                return false;
             }
             target = out;
         }
         synchronized (writeLock) {
+            synchronized (stateLock) {
+                if (gen != generation || !connected || target != out) {
+                    return false;
+                }
+            }
             try {
                 Protocol.writeFrame(target, packetId, payload);
+                return true;
             } catch (IOException e) {
                 handleDisconnect(gen, "寫出失敗：" + describe(e));
+                return false;
             }
         }
     }
@@ -252,7 +277,7 @@ public final class NetworkClient implements AutoCloseable {
                     break; // 幀首 EOF：對端正常關閉
                 }
                 if (frame.packetId() == Protocol.PKT_HEARTBEAT) {
-                    // 規格 §2.1：心跳直接在 reader 執行緒處理，不經 EDT、不通知 listener。
+                    // 規格 §2.1：心跳直接在 reader 執行緒處理，不經 UI 執行緒、不通知 listener。
                     lastHeartbeatAt = System.currentTimeMillis();
                     continue;
                 }
@@ -269,7 +294,7 @@ public final class NetworkClient implements AutoCloseable {
         handleDisconnect(gen, reason);
     }
 
-    /** decode 後派送至 EDT 呼叫 listener（心跳已在 readLoop 攔截）。 */
+    /** decode 後經 UI 派送器呼叫 listener（心跳已在 readLoop 攔截）。 */
     private void dispatch(int gen, Protocol.Frame frame) throws IOException {
         byte[] payload = frame.payload();
         Runnable callback;
@@ -319,7 +344,7 @@ public final class NetworkClient implements AutoCloseable {
                 return;
             }
         }
-        SwingUtilities.invokeLater(() -> {
+        dispatchToUi(() -> {
             if (gen != generation) {
                 return; // 已重連／關閉，舊連線的遲到封包丟棄
             }
@@ -332,7 +357,7 @@ public final class NetworkClient implements AutoCloseable {
         });
     }
 
-    /** 非主動斷線的統一入口：清理資源並在 EDT 上通知一次。 */
+    /** 非主動斷線的統一入口：清理資源並經 UI 派送器通知一次。 */
     private void handleDisconnect(int gen, String reason) {
         synchronized (stateLock) {
             if (gen != generation || intentionalClose) {
@@ -341,12 +366,12 @@ public final class NetworkClient implements AutoCloseable {
             if (!disconnectNotified.compareAndSet(false, true)) {
                 return;
             }
-            // 不遞增 generation：斷線前已排入 EDT 的封包（如 ERR_SERVER_SHUTDOWN）
+            // 不遞增 generation：斷線前已排入 UI 佇列的封包（如 ERR_SERVER_SHUTDOWN）
             // 應先於 onDisconnected 送達 listener；重連時 connect() 會遞增世代，
             // 屆時舊封包才會被 dispatch 的世代檢查丟棄。
             teardownLocked();
         }
-        SwingUtilities.invokeLater(() -> {
+        dispatchToUi(() -> {
             try {
                 listener.onDisconnected(reason);
             } catch (RuntimeException e) {
@@ -354,6 +379,15 @@ public final class NetworkClient implements AutoCloseable {
                 e.printStackTrace(System.err);
             }
         });
+    }
+
+    /** 派送至 UI 執行緒；toolkit 已關閉等派送失敗只記錄，不殺 reader 執行緒。 */
+    private void dispatchToUi(Runnable task) {
+        try {
+            uiDispatcher.execute(task);
+        } catch (RuntimeException e) {
+            System.err.println("[NetworkClient] UI 派送失敗: " + e);
+        }
     }
 
     private static String describe(Throwable e) {

@@ -2,3 +2,4 @@ out/
 *.class
 sources.txt
 benchmark-results.csv
+target/

@@ -2,6 +2,7 @@ package com.idolmarketmaker;
 
 import com.idolmarketmaker.common.GameConfig;
 import com.idolmarketmaker.common.GameConfig.Decision;
+import com.idolmarketmaker.client.NetworkClient;
 import com.idolmarketmaker.common.Protocol;
 import com.idolmarketmaker.server.MarketServer;
 import com.idolmarketmaker.server.MarketState;
@@ -16,6 +17,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -36,6 +39,7 @@ public final class TestMain {
         stateTests();
         engineTests();
         serverTests();
+        networkClientTests();
         System.out.printf("%nTests: %d passed, %d failed, %d total%n",
                 passed, failed, passed + failed);
         if (failed > 0) {
@@ -88,8 +92,12 @@ public final class TestMain {
         check("lobby round-trip", lobby.hostCompanyId() == 3
                 && lobby.playerNames()[3].equals("社長A"));
 
-        check("roundStart payload 8B",
-                Protocol.encodeRoundStart(new Protocol.RoundStart(1, 12000)).length == 8);
+        check("roundStart payload 12B",
+                Protocol.encodeRoundStart(new Protocol.RoundStart(1, 12000, 1)).length == 12);
+        Protocol.RoundStart roundStart = Protocol.decodeRoundStart(
+                Protocol.encodeRoundStart(new Protocol.RoundStart(4, 12000, 0)));
+        check("roundStart round-trip activeMode", roundStart.round() == 4
+                && roundStart.windowMs() == 12000 && roundStart.activeMode() == 0);
         check("decision payload 17B", Protocol.encodeDecision(
                 new Protocol.DecisionPacket(0, 37f, 1.5f, 0, 0)).length == 17);
         check("decisionAck payload 13B", Protocol.encodeDecisionAck(
@@ -118,7 +126,7 @@ public final class TestMain {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         Protocol.writeFrame(bos, Protocol.PKT_HEARTBEAT, Protocol.encodeHeartbeat());
         Protocol.writeFrame(bos, Protocol.PKT_ROUND_START,
-                Protocol.encodeRoundStart(new Protocol.RoundStart(4, 12000)));
+                Protocol.encodeRoundStart(new Protocol.RoundStart(4, 12000, 1)));
         ByteArrayInputStream bis = new ByteArrayInputStream(bos.toByteArray());
         Protocol.Frame f1 = Protocol.readFrame(bis);
         Protocol.Frame f2 = Protocol.readFrame(bis);
@@ -136,7 +144,7 @@ public final class TestMain {
                 () -> Protocol.readFrame(new ByteArrayInputStream(evil.toByteArray()))));
 
         // 防禦：trailing bytes
-        byte[] payload = Protocol.encodeRoundStart(new Protocol.RoundStart(1, 1));
+        byte[] payload = Protocol.encodeRoundStart(new Protocol.RoundStart(1, 1, 1));
         byte[] trailing = Arrays.copyOf(payload, payload.length + 1);
         check("trailing bytes rejected", throwsProtocol(() -> Protocol.decodeRoundStart(trailing)));
 
@@ -337,12 +345,16 @@ public final class TestMain {
         boolean lateOver = late.failRound();
         check("round12 failure goes game over", lateOver
                 && late.phase() == MarketState.Phase.GAME_OVER && late.round() == 13);
+        check("game over decision rejected", throwsAny(
+                () -> late.submitDecision(0, new Decision(37, 1.5, 0, 0))));
 
         late.resetForNewSeason();
         check("reset new season", late.gameId() == 2 && late.round() == 1
                 && late.hostCompanyId() == -1
                 && late.phase() == MarketState.Phase.LOBBY_WAIT
                 && late.seatTypes()[0] == 0 && late.cash()[0] == 100);
+        check("lobby wait decision rejected", throwsAny(
+                () -> late.submitDecision(0, new Decision(37, 1.5, 0, 0))));
     }
 
     // ---------- 模擬確定性 ----------
@@ -438,21 +450,27 @@ public final class TestMain {
     }
 
     private static void serverTests() throws Exception {
-        // 版本不符：無 session 同步錯誤後關閉
+        // 未加入連線先收席次狀態；JOIN 失敗保留連線可重試（v7.16）
         try (MarketServer server = new MarketServer(0, 2, 600, 500)) {
             server.start();
             int port = server.boundPort();
             check("server bound", port > 0);
 
-            try (RawClient bad = new RawClient(port)) {
-                bad.send(Protocol.PKT_JOIN,
-                        Protocol.encodeJoin(new Protocol.Join(2, 0, "bad")));
-                Protocol.Frame err = bad.await(
-                        f -> f.packetId() == Protocol.PKT_ERROR, 3000);
-                check("version mismatch error", err != null
-                        && Protocol.decodeError(err.payload()).errorCode()
-                        == Protocol.ERR_VERSION_MISMATCH);
-            }
+            RawClient viewer = new RawClient(port);
+            Protocol.Frame lobbyBefore = viewer.await(
+                    f -> f.packetId() == Protocol.PKT_LOBBY_STATE, 3000);
+            check("lobby state before join", lobbyBefore != null
+                    && Protocol.decodeLobbyState(lobbyBefore.payload())
+                            .hostCompanyId() == -1);
+
+            RawClient bad = new RawClient(port);
+            bad.send(Protocol.PKT_JOIN,
+                    Protocol.encodeJoin(new Protocol.Join(2, 0, "bad")));
+            Protocol.Frame err = bad.await(
+                    f -> f.packetId() == Protocol.PKT_ERROR, 3000);
+            check("version mismatch error", err != null
+                    && Protocol.decodeError(err.payload()).errorCode()
+                    == Protocol.ERR_VERSION_MISMATCH);
 
             RawClient host = new RawClient(port);
             host.send(Protocol.PKT_JOIN,
@@ -470,16 +488,49 @@ public final class TestMain {
             check("guest join result", guestResult != null
                     && !Protocol.decodeJoinResult(guestResult.payload()).isHost());
 
-            // 席次被佔
-            try (RawClient third = new RawClient(port)) {
-                third.send(Protocol.PKT_JOIN,
-                        Protocol.encodeJoin(new Protocol.Join(1, 3, "third")));
-                Protocol.Frame err = third.await(
-                        f -> f.packetId() == Protocol.PKT_ERROR, 3000);
-                check("seat taken error", err != null
-                        && Protocol.decodeError(err.payload()).errorCode()
-                        == Protocol.ERR_SEAT_TAKEN);
-            }
+            // 大廳查看者即時看到席次被佔
+            Protocol.Frame lobbyAfter = viewer.await(f -> {
+                if (f.packetId() != Protocol.PKT_LOBBY_STATE) {
+                    return false;
+                }
+                try {
+                    return Protocol.decodeLobbyState(f.payload()).seatType()[3] == 1;
+                } catch (IOException e) {
+                    return false;
+                }
+            }, 3000);
+            check("lobby viewer sees occupied seat", lobbyAfter != null);
+
+            // ROUND_START 帶本回合生效模式
+            Protocol.Frame startFrame = host.await(
+                    f -> f.packetId() == Protocol.PKT_ROUND_START, 3000);
+            check("roundStart carries activeMode", startFrame != null
+                    && Protocol.decodeRoundStart(startFrame.payload()).activeMode() == 1);
+
+            // 版本不符後同一連線改對版本可加入
+            bad.send(Protocol.PKT_JOIN,
+                    Protocol.encodeJoin(new Protocol.Join(1, 9, "bad")));
+            Protocol.Frame badResult = bad.await(
+                    f -> f.packetId() == Protocol.PKT_JOIN_RESULT, 3000);
+            check("version mismatch retry same connection", badResult != null
+                    && Protocol.decodeJoinResult(badResult.payload()).assignedId() == 9);
+            bad.close();
+
+            // 席次被佔：回錯誤但保留連線，換席可重試
+            RawClient third = new RawClient(port);
+            third.send(Protocol.PKT_JOIN,
+                    Protocol.encodeJoin(new Protocol.Join(1, 3, "third")));
+            Protocol.Frame seatErr = third.await(
+                    f -> f.packetId() == Protocol.PKT_ERROR, 3000);
+            check("seat taken error", seatErr != null
+                    && Protocol.decodeError(seatErr.payload()).errorCode()
+                    == Protocol.ERR_SEAT_TAKEN);
+            third.send(Protocol.PKT_JOIN,
+                    Protocol.encodeJoin(new Protocol.Join(1, 7, "third")));
+            Protocol.Frame thirdResult = third.await(
+                    f -> f.packetId() == Protocol.PKT_JOIN_RESULT, 3000);
+            check("seat taken retry same connection", thirdResult != null
+                    && Protocol.decodeJoinResult(thirdResult.payload()).assignedId() == 7);
 
             host.send(Protocol.PKT_DECISION, Protocol.encodeDecision(
                     new Protocol.DecisionPacket(3, 37f, 1.5f, 0, 0)));
@@ -499,6 +550,14 @@ public final class TestMain {
             Protocol.Frame chat = host.await(f -> f.packetId() == Protocol.PKT_CHAT, 3000);
             check("chat broadcast", chat != null
                     && Protocol.decodeChat(chat.payload()).message().equals("hello all"));
+
+            // 未加入的大廳查看者不收遊戲封包（聊天／回合／財報）
+            Protocol.Frame leaked = viewer.await(f ->
+                    f.packetId() == Protocol.PKT_CHAT
+                            || f.packetId() == Protocol.PKT_ROUND_START
+                            || f.packetId() == Protocol.PKT_MARKET_TICK, 700);
+            check("lobby viewer receives no game packets", leaked == null);
+            viewer.close();
 
             guest.send(Protocol.PKT_CHAT,
                     Protocol.encodeChat(new Protocol.Chat(-1, "spoof")));
@@ -537,8 +596,16 @@ public final class TestMain {
 
             // 房主斷線移交
             host.close();
-            Protocol.Frame left = guest.await(
-                    f -> f.packetId() == Protocol.PKT_PLAYER_LEFT, 5000);
+            Protocol.Frame left = guest.await(f -> {
+                if (f.packetId() != Protocol.PKT_PLAYER_LEFT) {
+                    return false;
+                }
+                try {
+                    return Protocol.decodePlayerLeft(f.payload()).companyId() == 3;
+                } catch (IOException e) {
+                    return false;
+                }
+            }, 5000);
             check("player left host transfer", left != null
                     && Protocol.decodePlayerLeft(left.payload()).newHostId() == 5);
 
@@ -547,6 +614,51 @@ public final class TestMain {
                     && decodeErrorCode(f) == Protocol.ERR_SERVER_SHUTDOWN, 5000);
             check("shutdown broadcast", shutdownErr != null);
             guest.close();
+            third.close();
+        }
+    }
+
+    // ---------- NetworkClient（派送器 + 送出回傳） ----------
+
+    private static void networkClientTests() throws Exception {
+        try (MarketServer server = new MarketServer(0, 2, 5000, 500)) {
+            server.start();
+            CountDownLatch lobbyLatch = new CountDownLatch(1);
+            CountDownLatch joinLatch = new CountDownLatch(1);
+            CountDownLatch ackLatch = new CountDownLatch(1);
+            AtomicReference<Protocol.JoinResult> joinRef = new AtomicReference<>();
+            NetworkClient client = new NetworkClient(new NetworkClient.Listener() {
+                @Override
+                public void onLobbyState(Protocol.LobbyState state) {
+                    lobbyLatch.countDown();
+                }
+
+                @Override
+                public void onJoinResult(Protocol.JoinResult result) {
+                    joinRef.set(result);
+                    joinLatch.countDown();
+                }
+
+                @Override
+                public void onDecisionAck(Protocol.DecisionAck ack) {
+                    ackLatch.countDown();
+                }
+            });
+            client.connect("127.0.0.1", server.boundPort());
+            check("network client lobby before join",
+                    lobbyLatch.await(3, TimeUnit.SECONDS));
+            check("network client join sent", client.join(3, "nc"));
+            check("network client join result",
+                    joinLatch.await(3, TimeUnit.SECONDS)
+                            && joinRef.get() != null && joinRef.get().assignedId() == 3);
+            check("network client decision sent",
+                    client.sendDecision(3, 37f, 1.5f, 0, 0));
+            check("network client decision ack", ackLatch.await(3, TimeUnit.SECONDS));
+            client.close();
+            check("network client send after close fails",
+                    !client.sendChat(3, "x") && !client.join(5, "nc")
+                            && !client.sendDecision(3, 37f, 1.5f, 0, 0)
+                            && !client.sendModeSwitch(0));
         }
     }
 

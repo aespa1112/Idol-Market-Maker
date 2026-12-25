@@ -41,9 +41,13 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>結構性協定錯誤（readFrame 的 ProtocolException，如 payloadLen 過大）
  *       回 ERR_INVALID_PARAM 後關閉該連線；一般參數錯誤（decode 失敗、
  *       非法欄位、方向錯誤封包）回 ERR_INVALID_PARAM 但不關閉，玩家可修正重試。</li>
- *   <li>初始 JOIN 失敗（版本不符、滿席/被佔、非法參數）走無 session 同步
- *       寫出路徑後關閉 socket（規格 §5.2）；已建立 session 者（reset 後重新
- *       JOIN）失敗只回錯誤碼、保留連線，可換席重試。</li>
+ *   <li>連線建立即建 session（assignedId=-1）並先送 PKT_LOBBY_STATE，
+ *       大廳在 JOIN 前即可顯示即時席次（v7.16 修正：舊版交握等待 JOIN，
+ *       連線查看席次永遠收不到狀態）。JOIN 失敗（版本不符、滿席/被佔、
+ *       非法參數）只回錯誤碼、保留連線，可換席重試。未加入 session
+ *       只收 LOBBY_STATE 與關機通知，遊戲封包（回合／財報／聊天／新聞／
+ *       賽季結束）僅廣播已加入者。總 session 上限 64，超額連線直接關閉，
+ *       避免未加入連線無界累積執行緒。</li>
  *   <li>reset（主控台指令或賽季結束自動）保留 TCP 連線、清空席次，
  *       session 的 assignedId 失效為 -1；其後 DECISION/CHAT 回
  *       ERR_INVALID_PARAM，直到重新 PKT_JOIN 搶位成功。MODE_SWITCH
@@ -92,7 +96,6 @@ public final class MarketServer implements AutoCloseable {
     private volatile SimulationEngine engine;
     private volatile ScheduledExecutorService scheduler;
     private volatile ExecutorService simulationExecutor;
-    private volatile ExecutorService handshakeExecutor;
     private volatile ScheduledFuture<?> pendingTask;
     private volatile long roundDeadlineNanos = 0L;
     private volatile int boundPort;
@@ -140,7 +143,6 @@ public final class MarketServer implements AutoCloseable {
             engine = new SimulationEngine(GameConfig.DEFAULT_NUM_FANS, cores);
             scheduler = Executors.newSingleThreadScheduledExecutor(daemonFactory("market-scheduler"));
             simulationExecutor = Executors.newCachedThreadPool(daemonFactory("market-simulation"));
-            handshakeExecutor = Executors.newCachedThreadPool(daemonFactory("market-handshake"));
             ServerSocket socket = new ServerSocket(requestedPort);
             serverSocket = socket;
             boundPort = socket.getLocalPort();
@@ -148,11 +150,9 @@ public final class MarketServer implements AutoCloseable {
             // 啟動失敗（如埠被佔用）清理已建資源，允許修正後重試 start()。
             if (scheduler != null) scheduler.shutdownNow();
             if (simulationExecutor != null) simulationExecutor.shutdownNow();
-            if (handshakeExecutor != null) handshakeExecutor.shutdownNow();
             if (engine != null) engine.close();
             scheduler = null;
             simulationExecutor = null;
-            handshakeExecutor = null;
             engine = null;
             serverSocket = null;
             started.set(false);
@@ -194,8 +194,11 @@ public final class MarketServer implements AutoCloseable {
     }
 
     // ------------------------------------------------------------------
-    // Accept 與初始 JOIN（無 session 同步寫出路徑）
+    // Accept：連線即建未加入 session，先送席次狀態供大廳顯示
     // ------------------------------------------------------------------
+
+    /** 總 session 上限（已加入最多 11，其餘為大廳查看連線）。 */
+    private static final int MAX_SESSIONS = 64;
 
     private void acceptLoop() {
         while (running) {
@@ -208,98 +211,30 @@ public final class MarketServer implements AutoCloseable {
                 }
                 break;
             }
-            ExecutorService executor = handshakeExecutor;
-            if (executor == null || !running) {
+            if (!running || shutdownDone.get() || sessions.size() >= MAX_SESSIONS) {
                 closeQuietly(socket);
-                break;
+                continue;
             }
             try {
-                // 交握（讀第一幀）不在 accept 執行緒阻塞，避免慢客戶端堵住新連線。
-                executor.execute(() -> handleHandshake(socket));
-            } catch (RuntimeException e) {
-                closeQuietly(socket);
-            }
-        }
-    }
-
-    private void handleHandshake(Socket socket) {
-        try {
-            socket.setTcpNoDelay(true);
-            socket.setSoTimeout(GameConfig.SERVER_SO_TIMEOUT_MS);
-            InputStream in = socket.getInputStream();
-            OutputStream out = socket.getOutputStream();
-
-            Protocol.Frame frame;
-            try {
-                // 大廳先連線再選席時 client 心跳可能先到：交握前回送心跳並繼續等 JOIN。
-                while (true) {
-                    frame = Protocol.readFrame(in);
-                    if (frame == null || frame.packetId() != Protocol.PKT_HEARTBEAT) {
-                        break;
+                socket.setTcpNoDelay(true);
+                socket.setSoTimeout(GameConfig.SERVER_SO_TIMEOUT_MS);
+                ClientSession session = new ClientSession(
+                        socket, socket.getInputStream(), socket.getOutputStream(), -1);
+                synchronized (lifecycleLock) {
+                    if (!running || shutdownDone.get()) {
+                        closeQuietly(socket);
+                        continue;
                     }
-                    Protocol.writeFrame(out, Protocol.PKT_HEARTBEAT,
-                            Protocol.encodeHeartbeat());
-                    out.flush();
+                    sessions.add(session);
+                    session.startWriter();
+                    // 大廳先連線查看席次：JOIN 前即送目前席次狀態，
+                    // 之後席次變動由 broadcast(lobbyStateFrame) 同步。
+                    sendTo(session, lobbyStateFrame());
                 }
-            } catch (Protocol.ProtocolException e) {
-                writeErrorSync(out, Protocol.ERR_INVALID_PARAM, "invalid frame");
-                closeQuietly(socket);
-                return;
-            }
-            if (frame == null) { // EOF，未加入即離開
-                closeQuietly(socket);
-                return;
-            }
-            if (frame.packetId() != Protocol.PKT_JOIN) {
-                writeErrorSync(out, Protocol.ERR_INVALID_PARAM, "first packet must be JOIN");
-                closeQuietly(socket);
-                return;
-            }
-            Protocol.Join join;
-            try {
-                join = Protocol.decodeJoin(frame.payload());
-                if (join.protoVer() != Protocol.PROTOCOL_VERSION) {
-                    writeErrorSync(out, Protocol.ERR_VERSION_MISMATCH, "protocol version mismatch");
-                    closeQuietly(socket);
-                    return;
-                }
-                Protocol.validatePlayerName(join.playerName());
-            } catch (IOException e) {
-                writeErrorSync(out, Protocol.ERR_INVALID_PARAM, "invalid JOIN");
-                closeQuietly(socket);
-                return;
-            }
-
-            synchronized (lifecycleLock) {
-                if (!running) {
-                    closeQuietly(socket);
-                    return;
-                }
-                MarketState.JoinOutcome outcome = state.join(join.companyId(), join.playerName());
-                if (outcome.errorCode() != 0) {
-                    // 滿席/被佔/非法 companyId：不建 session，同步寫錯誤後關閉。
-                    writeErrorSync(out, outcome.errorCode(), errorReason(outcome.errorCode()));
-                    closeQuietly(socket);
-                    return;
-                }
-                ClientSession session = new ClientSession(socket, in, out, outcome.assignedId());
-                sessions.add(session);
-                session.startWriter();
-                onJoinSuccessLocked(session, outcome);
                 session.startReader();
+            } catch (IOException e) {
+                closeQuietly(socket);
             }
-        } catch (IOException e) {
-            closeQuietly(socket);
-        }
-    }
-
-    private void writeErrorSync(OutputStream out, int errorCode, String reason) {
-        try {
-            Protocol.writeFrame(out, Protocol.PKT_ERROR,
-                    Protocol.encodeError(new Protocol.ErrorPacket(errorCode, reason)));
-            out.flush();
-        } catch (IOException | RuntimeException ignored) {
-            // 對端已消失，同步錯誤寫出失敗無需處理，隨後即關閉 socket。
         }
     }
 
@@ -332,7 +267,7 @@ public final class MarketServer implements AutoCloseable {
         sendTo(session, joinResultFrame(outcome));
         broadcast(lobbyStateFrame());
         if (seasonStarting) {
-            broadcast(roundStartFrame(state.round(), decisionWindowMs));
+            broadcastJoined(roundStartFrame(state.round(), decisionWindowMs));
         } else if (state.phase() == MarketState.Phase.DECIDING) {
             sendTo(session, roundStartFrame(state.round(), remainMs()));
         }
@@ -369,7 +304,7 @@ public final class MarketServer implements AutoCloseable {
 
     private byte[] roundStartFrame(int round, int windowMs) {
         return Protocol.encodeFrame(Protocol.PKT_ROUND_START,
-                Protocol.encodeRoundStart(new Protocol.RoundStart(round, windowMs)));
+                Protocol.encodeRoundStart(new Protocol.RoundStart(round, windowMs, state.activeMode())));
     }
 
     private byte[] errorFrame(int errorCode) {
@@ -395,10 +330,23 @@ public final class MarketServer implements AutoCloseable {
     // 廣播與單點送出（慢客戶端斷線 AI 接管）
     // ------------------------------------------------------------------
 
-    /** 對所有 session 非阻塞 offer；佇列滿（慢客戶端）者於廣播後斷線。 */
+    /** 對所有 session（含未加入的大廳查看連線）廣播，如 LOBBY_STATE。 */
     private void broadcast(byte[] frame) {
+        broadcast(frame, false);
+    }
+
+    /** 僅對已加入（assignedId != -1）session 廣播遊戲封包。 */
+    private void broadcastJoined(byte[] frame) {
+        broadcast(frame, true);
+    }
+
+    /** 非阻塞 offer；佇列滿（慢客戶端）者於廣播後斷線。 */
+    private void broadcast(byte[] frame, boolean joinedOnly) {
         List<ClientSession> failed = null;
         for (ClientSession session : sessions) {
+            if (joinedOnly && session.assignedId == -1) {
+                continue;
+            }
             if (!session.enqueue(frame)) {
                 if (failed == null) {
                     failed = new ArrayList<>();
@@ -443,7 +391,7 @@ public final class MarketServer implements AutoCloseable {
                 // 但不應再廣播 PLAYER_LEFT——以席次是否仍為真人判斷。
                 if (state.seatTypes()[leftId] == 1) {
                     int newHostId = state.leave(leftId);
-                    broadcast(Protocol.encodeFrame(Protocol.PKT_PLAYER_LEFT,
+                    broadcastJoined(Protocol.encodeFrame(Protocol.PKT_PLAYER_LEFT,
                             Protocol.encodePlayerLeft(new Protocol.PlayerLeft(leftId, newHostId))));
                     broadcast(lobbyStateFrame());
                 }
@@ -571,7 +519,7 @@ public final class MarketServer implements AutoCloseable {
             if (result.headline() != null && !result.headline().isEmpty()
                     && result.newsTarget() >= 0 && result.newsTarget() < GameConfig.NUM_COMPANIES) {
                 try {
-                    broadcast(Protocol.encodeFrame(Protocol.PKT_NEWS_EVENT,
+                    broadcastJoined(Protocol.encodeFrame(Protocol.PKT_NEWS_EVENT,
                             Protocol.encodeNewsEvent(
                                     new Protocol.NewsEvent(result.newsTarget(), result.headline()))));
                 } catch (RuntimeException e) {
@@ -583,15 +531,15 @@ public final class MarketServer implements AutoCloseable {
                     snapshot.round(), snapshot.activeMode(), currentEngine.fanCount(),
                     toFloats(state.cash()), toFloats(state.prices()),
                     toFloats(result.revenues()), computeMs);
-            broadcast(Protocol.encodeFrame(Protocol.PKT_MARKET_TICK, Protocol.encodeMarketTick(tick)));
+            broadcastJoined(Protocol.encodeFrame(Protocol.PKT_MARKET_TICK, Protocol.encodeMarketTick(tick)));
 
             if (state.advanceAfterBroadcast()) {
-                broadcast(gameOverFrame());
+                broadcastJoined(gameOverFrame());
                 scheduleResetTask(gen);
             } else {
                 roundDeadlineNanos = System.nanoTime()
                         + TimeUnit.MILLISECONDS.toNanos(decisionWindowMs);
-                broadcast(roundStartFrame(state.round(), decisionWindowMs));
+                broadcastJoined(roundStartFrame(state.round(), decisionWindowMs));
                 scheduleLockTask();
             }
         }
@@ -617,14 +565,14 @@ public final class MarketServer implements AutoCloseable {
             if (shutdownDone.get() || gen != generation.get()) {
                 return; // reset/shutdown 已接管，不再推進舊賽季
             }
-            broadcast(errorFrame(Protocol.ERR_SIMULATION_FAILED));
+            broadcastJoined(errorFrame(Protocol.ERR_SIMULATION_FAILED));
             if (state.failRound()) {
-                broadcast(gameOverFrame());
+                broadcastJoined(gameOverFrame());
                 scheduleResetTask(gen);
             } else {
                 roundDeadlineNanos = System.nanoTime()
                         + TimeUnit.MILLISECONDS.toNanos(decisionWindowMs);
-                broadcast(roundStartFrame(state.round(), decisionWindowMs));
+                broadcastJoined(roundStartFrame(state.round(), decisionWindowMs));
                 scheduleLockTask();
             }
         }
@@ -691,10 +639,6 @@ public final class MarketServer implements AutoCloseable {
                 // 關閉失敗無需處理。
             }
         }
-        ExecutorService handshake = handshakeExecutor;
-        if (handshake != null) {
-            handshake.shutdownNow();
-        }
         ExecutorService simulation = simulationExecutor;
         if (simulation != null) {
             simulation.shutdownNow();
@@ -722,7 +666,7 @@ public final class MarketServer implements AutoCloseable {
                 new java.util.concurrent.LinkedBlockingQueue<>(WRITE_QUEUE_CAPACITY);
         private final AtomicBoolean closed = new AtomicBoolean(false);
 
-        /** 已搶到的公司席次；-1 表示未加入（初始失敗不建 session、reset 後失效）。 */
+        /** 已搶到的公司席次；-1 表示未加入（大廳查看中，或 reset 後失效）。 */
         private volatile int assignedId;
         private volatile Thread writerThread;
 
@@ -817,7 +761,7 @@ public final class MarketServer implements AutoCloseable {
             }
         }
 
-        /** reset 後於同一連線重新 JOIN 搶位；已加入者重複 JOIN 為參數錯誤。 */
+        /** 於同一連線 JOIN 搶位（初始加入與 reset 後重新加入共用）；已加入者重複 JOIN 為參數錯誤，失敗保留連線可換席重試。 */
         private void handleRejoin(byte[] payload) {
             if (assignedId != -1) {
                 sendError(this, Protocol.ERR_INVALID_PARAM);
@@ -883,7 +827,8 @@ public final class MarketServer implements AutoCloseable {
             try {
                 ack = state.submitDecision(me, new GameConfig.Decision(
                         packet.budget(), packet.quality(), packet.strategyId(), packet.ecoFlag()));
-            } catch (IllegalArgumentException e) {
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                // 參數非法，或 LOBBY_WAIT/GAME_OVER 相位不受理決策。
                 sendError(this, Protocol.ERR_INVALID_PARAM);
                 return;
             }
@@ -917,7 +862,7 @@ public final class MarketServer implements AutoCloseable {
                 sendError(this, Protocol.ERR_RATE_LIMITED);
                 return;
             }
-            broadcast(Protocol.encodeFrame(Protocol.PKT_CHAT, Protocol.encodeChat(chat)));
+            broadcastJoined(Protocol.encodeFrame(Protocol.PKT_CHAT, Protocol.encodeChat(chat)));
         }
 
         private void handleModeSwitch(byte[] payload) {

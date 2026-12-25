@@ -25,9 +25,9 @@ import java.util.Random;
  *   <li>LOCKED/SIMULATING/BROADCAST 期間決策排入 nextRoundBuffer，
  *       {@code acceptedRound = round + 1}；Round 12 鎖定期回報 13 表示「下局」，
  *       但賽季結束 reset 會清空 buffer，玩家須於新局重新 JOIN 後再提交。</li>
- *   <li>LOBBY_WAIT / GAME_OVER 期間決策同樣排入 buffer（queued），
- *       {@code acceptedRound = 1}（即將開始的 Round 1）；
- *       GAME_OVER 排入者同樣會被 reset 清空，理由同上。</li>
+ *   <li>LOBBY_WAIT / GAME_OVER 期間決策直接拒絕（v7.16）：
+ *       此時排入 buffer 只會被 reset 清空，ACK 卻宣稱「下一回合生效」，
+ *       誤導玩家以為決策已登記；拒絕並回 ERR_INVALID_PARAM 較誠實。</li>
  *   <li>{@link #lockForSimulation()} 一步完成 LOCKED → SIMULATING：
  *       鎖定與快照在同一 synchronized 區塊內原子完成，對外可測的相位為
  *       SIMULATING；期間新決策一律排入 buffer，不會改動已鎖定快照。</li>
@@ -196,7 +196,9 @@ public final class MarketState {
      * 提交決策（Last-Write-Wins）。驗證 strategyId 0..3、ecoFlag 0/1、
      * budget/quality 有限值，非法拋 {@link IllegalArgumentException}
      * （由 server 轉 ERR_INVALID_PARAM；有限值超範圍不拋，交 clampDecision 裁剪）。
-     * DECIDING 時寫入本回合；其餘相位排入 nextRoundBuffer（見類別註解）。
+     * DECIDING 時寫入本回合；LOCKED/SIMULATING/BROADCAST 排入
+     * nextRoundBuffer；LOBBY_WAIT/GAME_OVER 拋 {@link IllegalStateException}
+     * 拒絕（見類別註解）。
      */
     public synchronized Ack submitDecision(int companyId, GameConfig.Decision raw) {
         if (companyId < 0 || companyId >= N) {
@@ -227,10 +229,8 @@ public final class MarketState {
                 // Round 12 時 acceptedRound=13 表示下局（reset 會清空，須重新提交）。
                 return new Ack(round + 1, true, clamped.budget(), clamped.quality());
             }
-            default -> { // LOBBY_WAIT, GAME_OVER
-                nextRoundBuffer[companyId] = clamped;
-                return new Ack(1, true, clamped.budget(), clamped.quality());
-            }
+            default -> throw new IllegalStateException(
+                    "decision not accepted in phase " + phase);
         }
     }
 

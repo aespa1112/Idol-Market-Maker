@@ -4,18 +4,19 @@
 
 > **學術教學免責聲明**：本專題為大學資訊工程學系「視窗與網路程式設計」課程教學與系統架構展示用途。遊戲內所有企業代號、特性數值、股價波動與突發新聞事件均為純屬虛構之數學模擬設定，與現實世界任何娛樂公司之實際營運狀況無關。
 
-完整規格見 [`docs/SPEC-v7.15.md`](docs/SPEC-v7.15.md)（v7.15 保底全場平均掛鉤版，2026-12-17）。
+完整規格見 [`docs/SPEC-v7.16.md`](docs/SPEC-v7.16.md)（v7.16 JavaFX GUI 版，2026-12-25）。
 
 ## 架構摘要
 
-純 Java（JDK 17+）、零第三方依賴。權威伺服器架構，最多 11 名玩家同場操盤，
+Java（JDK 17+；server／common／測試零第三方依賴，client GUI 使用 JavaFX 21）。
+權威伺服器架構，最多 11 名玩家同場操盤，
 未滿員席次由規則式 AI 補齊，每局 12 回合、每回合決策窗口 12 秒。
 
 | 模組 | 內容 |
 |---|---|
 | `com.idolmarketmaker.common` | `Protocol`（Length-Prefixed 二進位協定、14 種封包、錯誤碼、防禦檢核）、`GameConfig`（全域參數、11 社特性、策略表、成本裁剪） |
 | `com.idolmarketmaker.server` | `MarketServer`（TCP 8888、有界寫出佇列、心跳、主控台指令）、`MarketState`（四階段狀態機、原子搶位、帳務結算）、`SimulationEngine`（100 萬粉絲、固定 16 切片、確定性三流 RNG、單／多執行緒位元一致）、`BenchmarkRunner`（離線效能與平衡掃描） |
-| `com.idolmarketmaker.client` | `WarRoomApp`（Swing 雙畫面戰情室）、`NetworkClient`（背景收發、心跳不經 EDT）、`ChartPanel`（Graphics2D 焦點凸顯走勢圖） |
+| `com.idolmarketmaker.client` | `WarRoomApp`（JavaFX 雙畫面戰情室 + `warroom.css`）、`NetworkClient`（背景收發、心跳不經 UI 執行緒、派送器注入）、`PriceChartView`（Canvas 焦點凸顯走勢圖） |
 
 核心設計：
 
@@ -24,6 +25,8 @@
 - **狀態機**：`LOBBY_WAIT → DECIDING → LOCKED → SIMULATING → BROADCAST → (GAME_OVER)`，
   單發排程自我鏈接；鎖定期決策排入 `nextRoundBuffer`（Last-Write-Wins）；
   結算失敗／逾時跳過該回合不重試，Round 12 失敗直接進 `GAME_OVER`。
+- **大廳（v7.16）**：連線即送席次狀態，JOIN 前可看即時席次；JOIN 失敗保留連線
+  可換席重試；遊戲封包僅廣播已加入者。`PKT_ROUND_START` 帶 `activeMode` 同步模式標籤。
 - **模擬**：異質代理人 Logit 效用＋消費外部選項＋共同衝擊＋輿情事件；
   三條獨立 RNG 流（事件 1001、共同衝擊 1002、切片 0–15），固定切片種子與
   循序歸約保證同一 JVM 內單／多執行緒輸出 `Arrays.equals` 位元一致。
@@ -37,44 +40,37 @@
   CJ-Mnet 勝率 48.6%、YG 27.5%，CUBE／JYP 墊底；下修 CJ 第二話題與 YG 波動、
   補強 CUBE／JYP／RBW／Fantagio 後，平均名次差 5.73 → 0.88、勝率 5.9%～11.9%。
 
-## 編譯與執行（JDK 17+）
+## 編譯與執行（JDK 17+，GUI 需 JavaFX 21）
 
 ### Linux / macOS
 
 ```bash
+# 下載 OpenJFX SDK 21 後設定路徑（或將 jars 放 lib/javafx/，或改用 Maven 見下）
+export JAVAFX_HOME=/path/to/javafx-sdk-21
 ./build.sh
 java -Xmx1G -cp out com.idolmarketmaker.server.MarketServer --port=8888 --cores=8
-java -cp out com.idolmarketmaker.client.WarRoomApp
+./run-client.sh   # 可加 --host=IP --port=N --name=暱稱 --join=公司ID|-1 直接加入
 java -Xmx2G -cp out com.idolmarketmaker.server.BenchmarkRunner --cores=8 --fans=1000000
 ./test.sh
 ```
 
-手動編譯等效指令：
+### Maven（跨平台，含 Windows）
 
 ```bash
-mkdir -p out
-javac -encoding UTF-8 -d out $(find src -name "*.java")
+mvn javafx:run    # 啟動 GUI（自動下載 JavaFX 21.0.6）
+mvn compile       # 僅編譯
 ```
 
-### Windows（CMD）
+### Windows 手動（CMD）
 
 ```cmd
+set JAVAFX_HOME=C:\path\to\javafx-sdk-21
 if not exist out mkdir out
-dir /s /b src\*.java > sources.txt
-javac -encoding UTF-8 -d out @sources.txt
+dir /s /b src\main\java\*.java > sources.txt
+javac -encoding UTF-8 --module-path %JAVAFX_HOME%\lib --add-modules javafx.controls -d out @sources.txt
+copy src\main\resources\warroom.css out\
 java -Xmx1G -cp out com.idolmarketmaker.server.MarketServer --port=8888 --cores=8
-java -cp out com.idolmarketmaker.client.WarRoomApp
-java -Xmx2G -cp out com.idolmarketmaker.server.BenchmarkRunner --cores=8 --fans=1000000
-```
-
-### Windows（PowerShell）
-
-```powershell
-New-Item -ItemType Directory -Force -Name out | Out-Null
-Get-ChildItem -Recurse -Filter *.java src | Select-Object -ExpandProperty FullName | Set-Content -Encoding ASCII sources.txt
-javac -encoding UTF-8 -d out "@sources.txt"
-java -Xmx1G -cp out com.idolmarketmaker.server.MarketServer --port=8888 --cores=8
-java -cp out com.idolmarketmaker.client.WarRoomApp
+java --module-path %JAVAFX_HOME%\lib --add-modules javafx.controls -cp out com.idolmarketmaker.client.WarRoomApp
 java -Xmx2G -cp out com.idolmarketmaker.server.BenchmarkRunner --cores=8 --fans=1000000
 ```
 
@@ -88,17 +84,26 @@ java -Xmx2G -cp out com.idolmarketmaker.server.BenchmarkRunner --cores=8 --fans=
 
 涵蓋協定幀編解碼與防禦檢核、狀態機轉移與決策優先序、成本裁剪／休團／重整、
 模擬確定性（同種子單／多執行緒位元一致）、結算失敗復原、房主移交與
-Socket 整合（加入、決策、聊天、心跳、模式切換權限）。
+Socket 整合（大廳席次先行、加入／佔位重試、決策、聊天、心跳、模式切換權限、
+未加入不收遊戲封包、NetworkClient 派送與送出回傳）。共 98 項。
+找得到 JavaFX 時連 GUI 一起編譯驗證；找不到時明示略過 GUI 編譯，測試仍完整執行。
 
+- **v7.16 JavaFX GUI 與缺陷修正（2026-12-25）**：GUI 由 Swing 改 JavaFX 21
+  （Canvas 走勢圖、TableView 排行榜、CSS 深色主題、卡片可鍵盤操作）；
+  修正大廳席次不可見／佔位斷線、送出失敗假設成功、ACK 對照錯位、
+  賽季結束決策誤導、改 IP 仍連舊伺服器、最小視窗版面截斷等缺陷（規格 §24）。
 - **v7.15 保底全場平均掛鉤（2026-12-17）**：保底改為
   `8 × clamp(全場平均名目投入/30, 0.25, 1.0)`，休團同領；全員對稱零投入
   106.0 → 85.8（基準 98.5 不變），集體怠惰不再最優，支配性掃描逐值不變。
   三組效能基準實測填入規格 §7.2（1M 單執行緒中位數 538.16ms < 1 秒目標）。
 
-## 已知限制（v7.15，2026-12-17）
+## 已知限制（v7.16，2026-12-25）
 
 - **中等投入囚徒困境（結構性揭露）**：全員中等投入對稱股價仍高於全員基準，
   屬集體最適低於個人最適；排名制下個人誘因方向正確，不另行處理。
 - **被動平衡殘差**：v7.14 校準後 1,000 局掃描平均名次 5.74～6.62、勝率
   5.9%～11.9%；JYP-Star 勝率 5.9% 略低於輔助目標下限 6%，CJ-Mnet 平均名次
   6.62 為最末，其餘 10 社勝率皆在 9% ± 3% 區間內。
+- **GUI 依賴與視覺驗證**：client GUI 需要 JavaFX 21（OpenJFX SDK 或 Maven 下載）；
+  已以 Xvfb 截圖驗證大廳與戰情室（1440×900、1100×700），Windows 實機
+  （微軟正黑體、125%/150% 縮放）視覺仍待確認。
