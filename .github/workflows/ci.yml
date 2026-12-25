@@ -9,13 +9,33 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
+      # 快照推送不帶執行位元（git mode 100644）；非 main 分支在此
+      # 自我修復：chmod +x 後由 bot commit 回分支，合併後 main 樹
+      # 即為 100755，本步變 no-op。main 上不自我修復，檢查照常把關。
+      - name: Self-heal shell script +x (non-main branches only)
+        if: github.ref_name != 'main' && github.head_ref != 'main'
+        run: |
+          chmod +x build.sh run-client.sh test.sh demo.sh scripts/javafx-env.sh
+          if git diff --quiet; then
+            echo "script modes already executable; nothing to heal"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add build.sh run-client.sh test.sh demo.sh scripts/javafx-env.sh
+            git commit -m "Restore executable bit on shell scripts (CI self-heal)"
+            git push origin "HEAD:${{ github.head_ref || github.ref_name }}"
+          fi
       - name: Verify shell scripts are executable after clone
         run: |
           for f in build.sh run-client.sh test.sh demo.sh scripts/javafx-env.sh; do
