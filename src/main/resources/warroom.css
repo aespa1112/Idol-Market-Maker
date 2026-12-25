@@ -1,0 +1,209 @@
+/* 造星操盤手戰情室：深色金融終端配色（背景 #181A20） */
+.root {
+    -fx-background-color: #181A20;
+    -fx-font-size: 13px;
+}
+.label {
+    -fx-text-fill: #E8EAF0;
+}
+.muted-label {
+    -fx-text-fill: #9AA0AE;
+}
+.title-label {
+    -fx-font-size: 24px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #E8EAF0;
+}
+.panel-box {
+    -fx-background-color: #181A20;
+    -fx-border-color: #333845;
+    -fx-border-width: 1;
+    -fx-padding: 8;
+}
+.panel-header {
+    -fx-text-fill: #9AA0AE;
+    -fx-font-weight: bold;
+    -fx-font-size: 12px;
+}
+.text-field, .text-area {
+    -fx-background-color: #16181E;
+    -fx-text-fill: #E8EAF0;
+    -fx-prompt-text-fill: #6B7280;
+    -fx-border-color: #333845;
+    -fx-border-width: 1;
+    -fx-background-radius: 0;
+    -fx-border-radius: 0;
+}
+.text-area .content {
+    -fx-background-color: #16181E;
+}
+.text-field:focused, .text-area:focused {
+    -fx-border-color: #4FC3F7;
+}
+.button {
+    -fx-background-color: #1F222B;
+    -fx-text-fill: #E8EAF0;
+    -fx-border-color: #333845;
+    -fx-border-width: 1;
+    -fx-background-radius: 4;
+    -fx-border-radius: 4;
+    -fx-padding: 5 12 5 12;
+    -fx-cursor: hand;
+}
+.button:hover {
+    -fx-border-color: #4FC3F7;
+}
+.button:focused {
+    -fx-border-color: #4FC3F7;
+    -fx-border-width: 2;
+}
+.button:disabled {
+    -fx-opacity: 0.55;
+    -fx-cursor: default;
+}
+.submit-button {
+    -fx-background-color: #1D4E63;
+    -fx-font-weight: bold;
+}
+.company-card {
+    -fx-background-color: #1F222B;
+    -fx-border-color: #333845;
+    -fx-border-width: 1;
+    -fx-background-radius: 6;
+    -fx-border-radius: 6;
+    -fx-padding: 12;
+    -fx-alignment: center-left;
+    -fx-text-alignment: left;
+}
+.company-card:hover {
+    -fx-border-color: #4FC3F7;
+}
+.company-card:focused {
+    -fx-border-color: #4FC3F7;
+    -fx-border-width: 2;
+}
+.company-card:disabled {
+    -fx-opacity: 0.85;
+    -fx-background-color: #16181E;
+    -fx-cursor: default;
+}
+.card-name {
+    -fx-font-size: 15px;
+    -fx-font-weight: bold;
+}
+.card-style {
+    -fx-text-fill: #9AA0AE;
+    -fx-font-size: 12px;
+}
+.card-passive {
+    -fx-text-fill: #E8EAF0;
+    -fx-font-size: 12px;
+}
+.card-seat {
+    -fx-font-weight: bold;
+    -fx-font-size: 13px;
+}
+.check-box, .radio-button {
+    -fx-text-fill: #E8EAF0;
+}
+.check-box .box, .radio-button .radio {
+    -fx-background-color: #16181E;
+    -fx-border-color: #333845;
+}
+.check-box:selected .mark {
+    -fx-background-color: #4FC3F7;
+}
+.radio-button:selected .dot {
+    -fx-background-color: #4FC3F7;
+}
+.eco-check {
+    -fx-text-fill: #FFCA28;
+}
+.slider .track {
+    -fx-background-color: #333845;
+}
+.slider .thumb {
+    -fx-background-color: #4FC3F7;
+}
+.progress-bar .track {
+    -fx-background-color: #16181E;
+    -fx-border-color: #333845;
+}
+.progress-bar .bar {
+    -fx-background-color: #4FC3F7;
+    -fx-background-insets: 1;
+}
+.progress-bar.danger .bar {
+    -fx-background-color: #EF5350;
+}
+.table-view {
+    -fx-font-size: 12.5px;
+    -fx-background-color: #16181E;
+    -fx-border-color: #333845;
+    -fx-table-cell-border-color: #333845;
+}
+.table-view .column-header-background {
+    -fx-background-color: #1F222B;
+}
+.table-view .column-header, .table-view .filler {
+    -fx-background-color: #1F222B;
+    -fx-border-color: #333845;
+    -fx-size: 28px;
+}
+.table-view .column-header .label {
+    -fx-text-fill: #E8EAF0;
+    -fx-font-weight: bold;
+}
+.table-row-cell {
+    -fx-background-color: #16181E;
+    -fx-cell-size: 24px;
+}
+.table-row-cell:odd {
+    -fx-background-color: #16181E;
+}
+.table-row-cell.own-row {
+    -fx-background-color: #2A2F3A;
+}
+.table-cell {
+    -fx-text-fill: #E8EAF0;
+    -fx-alignment: center;
+}
+.table-cell.left-cell {
+    -fx-alignment: center-left;
+}
+.table-cell.up-cell {
+    -fx-text-fill: #EF5350;
+    -fx-font-weight: bold;
+}
+.table-cell.down-cell {
+    -fx-text-fill: #66BB6A;
+    -fx-font-weight: bold;
+}
+.table-cell.flat-cell {
+    -fx-text-fill: #9AA0AE;
+}
+.marquee {
+    -fx-background-color: #16181E;
+    -fx-border-color: #333845;
+    -fx-border-width: 1;
+}
+.marquee-label {
+    -fx-text-fill: #FFCA28;
+    -fx-font-weight: bold;
+    -fx-font-size: 13px;
+}
+.dialog-pane {
+    -fx-background-color: #1F222B;
+}
+.dialog-pane .label {
+    -fx-text-fill: #E8EAF0;
+}
+.dialog-pane .header-panel {
+    -fx-background-color: #1F222B;
+}
+.scroll-bar {
+    -fx-background-color: #16181E;
+}
+.scroll-bar .thumb {
+    -fx-background-color: #333845;
+}

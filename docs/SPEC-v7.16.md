@@ -1,5 +1,5 @@
 # 《造星操盤手：Idol Market Maker》多人連線娛樂資本模擬戰情室
-**Java 視窗與網路程式設計 — 期末專題企劃書（v7.15 保底全場平均掛鉤版，2026-12-17）**
+**Java 視窗與網路程式設計 — 期末專題企劃書（v7.16 JavaFX GUI 版，2026-12-25）**
 
 > **學術教學免責聲明**：本專題為大學資訊工程學系「視窗與網路程式設計」課程教學與系統架構展示用途。遊戲內所有企業代號、特性數值、股價波動與突發新聞事件均為純屬虛構之數學模擬設定，與現實世界任何娛樂公司之實際營運狀況無關。
 
@@ -9,10 +9,10 @@
 
 在現代 K-POP 娛樂產業中，各大經紀公司不僅在音樂製作與藝人養成上競爭，更在回歸（Comeback）檔期安排、受眾分層行銷與資本市場股價表現上展開全方位博弈。同時，全球數百萬名粉絲的消費行為因「死忠核心粉」、「大眾路人粉」與「海外串流粉」的偏好差異，以及跨回合作品口碑累積，呈現高度非線性與路徑依賴（Path Dependence）特性。
 
-本專題開發一款純 Java 架構（JDK 17+，零第三方外部依賴）的多人即時連線策略模擬遊戲——**《造星操盤手：Idol Market Maker》**，整合以下三項核心技術：
+本專題開發一款 Java 架構（JDK 17+；server／common／測試零第三方依賴，client GUI 使用 JavaFX 21）的多人即時連線策略模擬遊戲——**《造星操盤手：Idol Market Maker》**，整合以下三項核心技術：
 1. **網路通訊（TCP Socket + Length-Prefixed Framing）**：採用權威伺服器（Authoritative Server）架構、自訂長度前綴二進位協定、獨立連線寫出佇列（防 Head-of-Line Blocking）、雙向心跳保活與斷線 AI 無縫接管機制，支援最多 11 名玩家同場操盤。
 2. **多執行緒平行運算（可控 `ForkJoinPool` + 確定性三流 RNG）**：伺服器端建構百萬級異質代理人蒙地卡羅模擬引擎，透過固定切片種子與三條獨立隨機數流（事件流、共同衝擊流、區塊工作流），在確保同一 JVM 內單執行緒與多執行緒輸出位元嚴格一致（`Arrays.equals` Bit-Exact）的前提下，平行計算 100 萬名粉絲的市場分配與人數市占歸約。
-3. **視覺化戰情室介面（Java Swing `Graphics2D`）**：建構深色金融終端機風格的雙畫面 GUI，即時繪製 11 家公司股價波動曲線、動態排序 `JTable` 財報排行榜與突發新聞跑馬燈。
+3. **視覺化戰情室介面（JavaFX 21 `Canvas` + CSS）**：建構深色金融終端機風格的雙畫面 GUI，即時繪製 11 家公司股價波動曲線、動態排序 `TableView` 財報排行榜與突發新聞跑馬燈。
 
 ---
 
@@ -22,15 +22,15 @@
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────┐
-│                     Client 端 (Java Swing GUI，最多 11 開)                 │
-│  [Swing EDT 執行緒] 繪製 11 社股價走勢圖、動態排行榜、處理滑桿與聊天輸入    │
-│  [Network 監聽執行緒] 依 [length][id][payload] 幀格式讀取並 invokeLater    │
+│                     Client 端 (JavaFX GUI，最多 11 開)                      │
+│  [FX Application Thread] 繪製走勢圖、動態排行榜、處理滑桿與聊天輸入       │
+│  [Network 監聽執行緒] 依 [length][id][payload] 幀格式讀取並 runLater       │
 │  [Heartbeat 排程器] 每 15 秒發送雙向 PKT_HEARTBEAT 維持大廳與休賽連線活性   │
 └────────────────────────────────────┬─────────────────────────────────────┘
                                      │ TCP Socket (Length-Prefixed 二進位幀)
 ┌────────────────────────────────────▼─────────────────────────────────────┐
 │                     Server 端 (無 GUI 權威市場伺服器)                       │
-│  1. [Main Accept 執行緒] 監聽 Port 8888，驗證版本並建立 ClientSession      │
+│  1. [Main Accept 執行緒] 監聽 Port 8888，建未加入 session 並送席次狀態    │
 │  2. [Session Reader 執行緒池] 阻塞讀取單一玩家封包（SoTimeout = 45,000ms） │
 │  3. [Session Writer 執行緒] 每連線獨立有界佇列 (64 幀) 非阻塞寫出，防阻塞   │
 │  4. [單發排程器 Single-Shot Scheduler] 驅動四階段狀態機自我鏈接推進回合     │
@@ -38,13 +38,13 @@
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-* **Client 端心跳執行緒規範**：`NetworkClient` 收到伺服器回傳的 `PKT_HEARTBEAT` 時，**直接於網路監聽執行緒處理並重置讀取狀態／維持 `SoTimeout` 活性**，**不經由 `SwingUtilities.invokeLater`**，避免 EDT 繪圖忙碌時延遲處理導致誤判逾時。
+* **Client 端心跳執行緒規範**：`NetworkClient` 收到伺服器回傳的 `PKT_HEARTBEAT` 時，**直接於網路監聽執行緒處理並重置讀取狀態／維持 `SoTimeout` 活性**，**不經由 `Platform.runLater`**，避免 FX 執行緒繪圖忙碌時延遲處理導致誤判逾時。
 * **Server 端優雅關閉（Graceful Shutdown）**：主控台支援輸入 `shutdown` 指令。執行時依序：(1) 停止排程器接受新回合；(2) 向所有在線連線廣播 `PKT_ERROR(ERR_SERVER_SHUTDOWN)`；(3) 等待寫出佇列短暫排空後關閉所有 `Socket`；(4) 呼叫 `ForkJoinPool.shutdown()` 與 `ExecutorService.shutdownNow()` 釋放執行緒資源。
 
 ### 2. 專案目錄結構規劃
 * `com.idolmarketmaker.common`：`Protocol.java`（14 種封包常數、`PKT_ERROR` 錯誤碼常數、定義 `PROTOCOL_VERSION = 1` 常數與幀讀寫工具）、`GameConfig.java`（全域參數、`OUTSIDE_UTILITY[3]` 與 11 社特性係數）。
 * `com.idolmarketmaker.server`：`MarketServer.java`（Socket 連線、有界寫出佇列、回合排程與主控台指令處理）、`MarketState.java`（四階段狀態機、原子搶位與帳務結算）、`SimulationEngine.java`（預生成粉絲池、迴圈外提最佳化與單／多執行緒雙引擎）、`BenchmarkRunner.java`（離線效能基準測試、策略支配性掃描與 1,000 局平衡性掃描工具）。
-* `com.idolmarketmaker.client`：`WarRoomApp.java`（主視窗與 `CardLayout` 切換）、`NetworkClient.java`（背景網路收發與雙向心跳發送）、`ChartPanel.java`（`Graphics2D` 焦點凸顯走勢圖）。
+* `com.idolmarketmaker.client`：`WarRoomApp.java`（JavaFX 主視窗與雙畫面切換）、`NetworkClient.java`（背景網路收發與雙向心跳發送，UI 派送器注入、不依賴 UI toolkit）、`PriceChartView.java`（Canvas 焦點凸顯走勢圖）、`warroom.css`（深色主題）。
 
 ### 3. 四階段回合狀態機與決策優先序
 為避免「模擬到一半玩家修改預算」導致資料不一致，伺服器維護嚴格的單回合相位狀態機（使用單發 `schedule()` 自我鏈接，確保結算時間不擠壓下一回合決策倒數）：
@@ -71,7 +71,7 @@ $$\text{本回合 DECIDING 最新提交} > \text{nextRoundBuffer（上回合鎖�
   * (c) 狀態機強制重置回 `DECIDING`，且 `Round` 遞增 `1`（視為該回合已跳過），**不重試**。若 `Round < 12`，重置回 `DECIDING` 後伺服器廣播 `PKT_ROUND_START` 通知新回合開始；若失敗發生於 Round 12，`Round` 遞增後為 `13`，視為賽季結束，直接進入 `GAME_OVER` 階段（不進行 Round 13 決策），且不廣播 `PKT_ROUND_START`。
   * (d) 各公司現金、股價與累計總營收 `cumRev` 均維持結算前快照不變（該回合無結算）。
   * (e) 玩家可重新提交下一回合決策，確保伺服器不卡死於 `SIMULATING`。
-* **賽季結束與開新局生命週期**：第 12 回合結算完畢後廣播 `PKT_GAME_OVER`（含 12 回合累計總營收 `cumulativeRevenues`；平手判定順序：1. 最終股價 $\rightarrow$ 2. 期末帳上現金 $\rightarrow$ 3. 12 回合累計總營收 $\rightarrow$ 4. `companyId` 升序，以確保 `rankedCompanyIds` 具完全確定性）。倒數 30 秒展示榜單後，伺服器自動重開新賽季（`gameId++`、所有真人玩家 TCP 連線保留，但 11 格席次全數清空、`seatType` 歸 `0`、**`hostCompanyId = -1`（無房主）**、廣播 `PKT_LOBBY_STATE`）。客戶端收到 `PKT_LOBBY_STATE` 後自動切回大廳 `CardLayout`，玩家須重新發送 `PKT_JOIN` 選擇公司；**第一個成功加入者成為新房主（`isHost = true`）**，伺服器隨即廣播新的 `PKT_LOBBY_STATE`。本系統不採用「自動保留原席次」設計，避免玩家在 `GAME_OVER` 展示期間暫離或未注意而於新局無意間自動延續舊決策。亦支援伺服器主控台輸入 `reset` 指令立即重開。
+* **賽季結束與開新局生命週期**：第 12 回合結算完畢後廣播 `PKT_GAME_OVER`（含 12 回合累計總營收 `cumulativeRevenues`；平手判定順序：1. 最終股價 $\rightarrow$ 2. 期末帳上現金 $\rightarrow$ 3. 12 回合累計總營收 $\rightarrow$ 4. `companyId` 升序，以確保 `rankedCompanyIds` 具完全確定性）。倒數 30 秒展示榜單後，伺服器自動重開新賽季（`gameId++`、所有真人玩家 TCP 連線保留，但 11 格席次全數清空、`seatType` 歸 `0`、**`hostCompanyId = -1`（無房主）**、廣播 `PKT_LOBBY_STATE`）。客戶端收到 `PKT_LOBBY_STATE` 後自動切回大廳畫面，玩家須重新發送 `PKT_JOIN` 選擇公司；**第一個成功加入者成為新房主（`isHost = true`）**，伺服器隨即廣播新的 `PKT_LOBBY_STATE`。本系統不採用「自動保留原席次」設計，避免玩家在 `GAME_OVER` 展示期間暫離或未注意而於新局無意間自動延續舊決策。亦支援伺服器主控台輸入 `reset` 指令立即重開。
 * **斷線、房主移交與玩家重連處理**：玩家斷線（含 `SoTimeout` 逾時或異常關閉）後，席次立即標記為 `seatType = 2`（AI 接管）並廣播 `PKT_PLAYER_LEFT`。若斷線者非房主，`newHostId` 維持當前房主 ID 不變；若斷線者為房主，則依 `companyId` 升序移交予下一位在線真人玩家（若場上已無其他真人玩家，則 `newHostId = -1`）。原玩家若重新連線，**一律視為新玩家**，須重新發送 `PKT_JOIN` 搶佔空位（`seatType = 0`）或 AI 託管席次（`seatType = 2`），不支援自動恢復原席次與斷線前未結算之決策。
 
 ---
@@ -225,7 +225,7 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Player as "玩家 (Swing EDT)"
+    actor Player as "玩家 (FX Thread)"
     participant Net as "NetworkClient (背景監聽 + 雙向心跳)"
     participant Reader as "Server Reader (CachedThreadPool)"
     participant Writer as "Session Writer (有界佇列 64 幀)"
@@ -255,7 +255,7 @@ sequenceDiagram
         Ticker->>Ticker: 短鎖更新現金、累計營收與相對獲利股價，排程下一回合
         Ticker->>Writer: 廣播 PKT_MARKET_TICK (Payload 148B)
         Writer-->>Net: 寫出封包幀
-        Net->>Player: invokeLater() 重繪股價折線圖與動態 JTable 排行榜
+        Net->>Player: runLater() 重繪股價折線圖與動態 TableView 排行榜
     end
 ```
 
@@ -299,7 +299,7 @@ flowchart LR
 * **幀標頭結構（固定 `6 Bytes`）**：`[payloadLen: int (4B)]` `[packetId: short (2B)]` `[payload: byte[payloadLen]]`（其中 `payloadLen` **不含** `6 B` 標頭本身長度）。
 * **字串編碼與長度上限**：所有字串統一採用 Java **modified UTF-8**（`DataOutputStream.writeUTF` / `DataInputStream.readUTF`，含 2B 長度前綴），並限制編碼後位元組長度：`headline` $\le 256\text{ B}$、`message` $\le 512\text{ B}$、`playerName` $\le 64\text{ B}$、`PKT_ERROR` 的 `reason` $\le 256\text{ B}$；其中 `playerName` 僅允許**可列印 ASCII 與常用 Unicode 文字，明確拒絕所有控制字元**（如 `\u0000`–`\u001F`、`\u007F`）。
 * **安全上限與防禦性檢核**：讀取端強制檢查 `0 <= payloadLen <= 8192`（最大合法幀為滿員 `PKT_LOBBY_STATE` 約 `5.7 KB`）；**`NaN` / `Infinity` 數值檢核僅套用於 Client $\rightarrow$ Server 的 `PKT_DECISION` 欄位（`budget`、`quality`）**，不套用於 Server $\rightarrow$ Client 的統計欄位（如 `computeMs`）。若超出範圍或出現非法數值，伺服器回傳 `PKT_ERROR(ERR_INVALID_PARAM)` 或關閉該異常 `Socket` 並由 AI 接管席次。
-* **連線活性與低延遲設定**：兩端皆開啟 `socket.setTcpNoDelay(true)`；伺服器設定 `SoTimeout = 45,000 ms`、客戶端設定 `SoTimeout = 60,000 ms`，客戶端每 `15,000 ms` 發送雙向 `PKT_HEARTBEAT` 維持大廳與賽後等待期間連線不中斷。客戶端收到 `PKT_HEARTBEAT` 回覆時，**直接於網路監聽執行緒處理並重置逾時狀態，不經由 `SwingUtilities.invokeLater`**。
+* **連線活性與低延遲設定**：兩端皆開啟 `socket.setTcpNoDelay(true)`；伺服器設定 `SoTimeout = 45,000 ms`、客戶端設定 `SoTimeout = 60,000 ms`，客戶端每 `15,000 ms` 發送雙向 `PKT_HEARTBEAT` 維持大廳與賽後等待期間連線不中斷。客戶端收到 `PKT_HEARTBEAT` 回覆時，**直接於網路監聽執行緒處理並重置逾時狀態，不經由 `Platform.runLater`**。
 
 #### `PKT_ERROR` 錯誤碼（`errorCode`）常數定義表
 
@@ -322,7 +322,7 @@ flowchart LR
 | `1` | `PKT_JOIN` | C $\rightarrow$ S | `[protoVer: int]` `[companyId: int]` `[playerName: UTF]` | 變動 | 變動 | 伺服器支援的協定版本常數為 `PROTOCOL_VERSION = 1`（定義於 `Protocol.java`）；client 送 `protoVer != 1` 時回傳 `PKT_ERROR(ERR_VERSION_MISMATCH)` 並關閉連線。版本檢查於 Main Accept 執行緒完成：若 `protoVer` 不符，走「無 Session 的例外寫出路徑」——直接以 `socket.getOutputStream()` 同步寫出 `PKT_ERROR(ERR_VERSION_MISMATCH)` 幀（不經 Writer 佇列、不建立 `ClientSession`），寫出後立即關閉 `Socket`。`companyId` 合法值域為 `0..10`（對應 11 家公司），其他值回傳 `PKT_ERROR(ERR_INVALID_PARAM)`；若 client 想隨機分配空位，可送 `companyId = -1`，伺服器隨機選取一個空位或 AI 席次並於 `PKT_JOIN_RESULT` 回傳實際 `assignedId`；若 `companyId = -1` 但場上已無可分配席次（11 席全為真人玩家），回傳 `PKT_ERROR(ERR_SEAT_TAKEN)`，不建立 `ClientSession`。此路徑與 `protoVer` 不符相同，走無 Session 的例外寫出路徑——直接以 `socket.getOutputStream()` 同步寫出 `PKT_ERROR(ERR_SEAT_TAKEN)` 幀（不經 Writer 佇列、不建立 `ClientSession`），寫出後立即關閉 `Socket`。`playerName` 限可列印 ASCII + 常用 Unicode（禁控制字元，編碼後 $\le 64\text{ B}$）。原子搶位之 `synchronized` 區塊僅涵蓋「檢查席次 + 標記佔用 + 決定 `assignedId`」，封包寫出一律在鎖外執行 |
 | `2` | `PKT_JOIN_RESULT` | S $\rightarrow$ C | `[ok: boolean]` `[assignedId: int]` `[isHost: boolean]` `[round: int]` `[remainMs: int]` `[activeMode: int]` `[fanCount: int]` `[cash: float[11]]` `[historyLen: int]` `[priceHistory: float[historyLen][11]]` | 變動 | 變動 | 回傳加入結果與即時狀態快照。`fanCount` 在即時對戰中恆為 `1,000,000`，與 `PKT_MARKET_TICK` 的 `fanCount` 一致，供 client 顯示當前模擬規模。`activeMode` 恆為「最近一次 `PKT_ROUND_START` 時生效的模式」（即正在結算的 `SIMULATING` 回合或正在決策的 `DECIDING` 回合所用模式；即使玩家於 `SIMULATING` 期間重連，亦回傳該正在結算回合之模式，而非下一回合將生效之模式）。`priceHistory[0]` 為初始 `100.0`，`priceHistory[k]` 為 Round `k` 結算後股價，`historyLen` 範圍 `0 <= historyLen <= 13`；結算中 `remainMs = 0` |
 | `3` | `PKT_LOBBY_STATE` | S $\rightarrow$ All | `[hostCompanyId: int]` `[seatType: byte[11]]` `[playerNames: UTF[11]]` | 變動 | 變動 | 同步房主權限與 11 格席次狀態（`0`=空位、`1`=真人玩家、`2`=AI 接管）。新局清空時 `hostCompanyId = -1`（無房主狀態），且 `playerNames[i]` 一律填入空字串 `""`（嚴禁 `null`，避免 `writeUTF(null)` 拋出 `NullPointerException`） |
-| `4` | `PKT_ROUND_START` | S $\rightarrow$ All | `[round: int]` `[windowMs: int]` | **8 B** | **14 B** | 通知回合開始與決策倒數毫秒數（客戶端依本地時鐘起算，免除跨機時鐘誤差） |
+| `4` | `PKT_ROUND_START` | S $\rightarrow$ 已加入者 | `[round: int]` `[windowMs: int]` `[activeMode: int]` | **12 B** | **18 B** | 通知回合開始、決策倒數毫秒數與本回合實際生效算力模式（v7.16 新增 activeMode，非房主／中途加入者於回合開始即同步模式標籤；客戶端依本地時鐘起算倒數，免除跨機時鐘誤差） |
 | `5` | `PKT_DECISION` | C $\rightarrow$ S | `[companyId: int]` `[budget: float]` `[quality: float]` `[strategyId: int]` `[ecoFlag: byte]` | **17 B** | **23 B** | 提交回歸決策。`budget` 與 `quality` 的合法範圍依 §3.1 定義（`budget` $\in [0, \text{cash}]$、`quality` $\in [0.5, 3.0]$，步進 `0.1`）。**先將 `quality` clamp 至 `3.0` 得到 $\text{quality}_{\text{clamped}}$；以 $\text{quality}_{\text{clamped}}$ 計算原始總成本 $\text{budget} + \text{quality}_{\text{clamped}} \times 2.5 \times \text{costRate} \times \text{stratCostMult}$；若超過現有現金（含 `budget > cash` 的特例），則依 §3.1 的資金防呆裁剪邏輯下修（先保留 $\text{quality}_{\text{clamped}}$ 並下修 `budget`；若仍不足支付品質費，則等比例下調 $\text{quality}_{\text{clamped}}$）得到最終生效值 $\text{quality}_{\text{effective}}$。所有裁剪後的實際生效值於 `PKT_DECISION_ACK` 的 `clampedBudget` / `clampedQuality` 回傳（其中 `clampedQuality` 對應 $\text{quality}_{\text{effective}}$）；若為 `NaN` / `Infinity`，則回傳 `PKT_ERROR(ERR_INVALID_PARAM)`**。`strategyId` 合法值域為 `0..3`，超出範圍回傳 `PKT_ERROR(ERR_INVALID_PARAM)`。`ecoFlag` 合法值域為 `0`（正常回歸）或 `1`（主動休團），其他值回傳 `PKT_ERROR(ERR_INVALID_PARAM)`。當 `ecoFlag = 1`（主動休團）時，客戶端統一送出 `budget = 0.0f`、`quality = 0.0f`，伺服器端仍執行防禦性強制歸零檢核。per-connection 限頻每秒最多 10 次，超過則丟棄並回傳 `PKT_ERROR(ERR_RATE_LIMITED)` |
 | `6` | `PKT_DECISION_ACK` | S $\rightarrow$ C | `[acceptedRound: int]` `[queuedForNext: boolean]` `[clampedBudget: float]` `[clampedQuality: float]` | **13 B** | **19 B** | 回傳決策確認與經資金防呆裁剪後的實際生效數值（**其中 `clampedQuality` 對應最終生效值 $\text{quality}_{\text{effective}}$**；`queuedForNext = true` 時，`clampedBudget`/`clampedQuality` 為下一回合的裁剪後值，非當前回合）；若為休團（`ecoFlag = 1`），`clampedBudget` 與 `clampedQuality` 一律回傳 `0.0f` |
 | `7` | `PKT_MODE_SWITCH` | C $\rightarrow$ S | `[parallelMode: int]`（`0`=單執行緒, `1`=多執行緒） | **4 B** | **10 B** | 僅限房主（`hostCompanyId`）可發送（否則回傳 `ERR_NOT_HOST`）；`parallelMode` 僅接受 `0` 或 `1`，其他值回傳 `PKT_ERROR(ERR_INVALID_PARAM)`。變更於下一回合 `PKT_ROUND_START` 後生效；若期間發生 `ERR_SIMULATION_FAILED` 導致該回合被跳過（`Round` 遞增 `1`），房主先前切換的模式仍於「失敗跳過後的下一回合 `PKT_ROUND_START`」生效，不因跳過而遺失 |
@@ -338,17 +338,21 @@ flowchart LR
 
 ---
 
-## 六、 Swing 戰情室介面規劃
+> **v7.16 連線／大廳修訂**：TCP 連線建立即建立未加入 session（`assignedId = -1`）並先送 `PKT_LOBBY_STATE`，大廳在 JOIN 前即可顯示即時席次；`PKT_JOIN` 失敗（版本不符、滿席／被佔、非法參數）只回 `PKT_ERROR`、保留連線可換席重試（舊版交握失敗即斷線，且連線查看席次永遠收不到狀態）。未加入 session 只收 `PKT_LOBBY_STATE` 與關機通知，遊戲封包（回合／財報／聊天／新聞／賽季結束）僅廣播已加入者。總 session 上限 64。`LOBBY_WAIT`／`GAME_OVER` 相位提交決策直接回 `ERR_INVALID_PARAM`（舊版排入 buffer 後被 reset 清空，ACK 卻宣稱下一回合生效）。
 
-客戶端透過 `CardLayout` 管理兩個核心畫面，並採用深色金融終端機配色（背景 `#181A20`）：
+---
+
+## 六、 JavaFX 戰情室介面規劃
+
+客戶端透過 JavaFX `StackPane` 管理兩個核心畫面，並採用深色金融終端機配色（背景 `#181A20`，`warroom.css`）：
 
 1. **連線大廳（Lobby View）**：
    * 上方為伺服器 IP、Port、社長暱稱輸入欄，以及目前連線狀態指示燈。
    * 中央採 **`3 × 4` 網格卡片配置**展示 11 家娛樂公司的被動加成與即時席次狀態（`[空位可選]` / `[真人操盤中]` / `[AI 託管中，可搶位]`），第 12 格為「隨機分配空位」快捷卡。玩家點擊「隨機分配空位」快捷卡後，client 送出 `PKT_JOIN` 且 `companyId = -1`，由伺服器隨機選取一個空位或 AI 席次並於 `PKT_JOIN_RESULT` 回傳實際 `assignedId`。
 2. **娛樂資本戰情室（War Room View — `BorderLayout` 五區配置）**：
-   * **北區（NORTH）**：顯示當前回合數（`Round X / 12`）、本地倒數計時條、**「多執行緒平行 vs. 單執行緒」切換按鈕**（非房主顯示為唯讀狀態標籤）、結算耗時（ms）與模擬規模標示（讀取 `fanCount`），以及突發輿情跑馬燈。顯示 `computeMs` 時應標註當前算力模式（如 `[單核] 1234ms` 或 `[多核] 156ms`），避免玩家混淆單／多執行緒耗時差異；前 5 回合 JIT 暖機期之 `computeMs` 標註為「暖機中」（隱藏具體毫秒數或以灰色弱化提示）。
-   * **中區（CENTER）**：自繪 `Graphics2D` 股價走勢圖，採用**焦點凸顯繪圖法**——玩家自身操盤的公司線條加粗（`3.5px`）並標示即時股價標籤，其餘 10 家對手以半透明細線呈現，並支援切換「僅顯示前 5 強 / 顯示全部 11 家」。
-   * **東區（EAST）**：自動依股價高低動態排序的 `JTable` 財報排行榜（含名次 `#1~#11`、公司名稱、操盤者標籤 `[玩家/AI]`、當前股價、單季漲跌幅與帳上現金餘額）。
+   * **北區（NORTH）**：顯示當前回合數（`Round X / 12`）、本地倒數計時條（狀態列以 FlowPane 換行，視窗縮至最小寬不截斷）、**「多執行緒平行 vs. 單執行緒」切換按鈕**（非房主顯示為唯讀狀態標籤）、結算耗時（ms）與模擬規模標示（讀取 `fanCount`），以及突發輿情跑馬燈。顯示 `computeMs` 時應標註當前算力模式（如 `[單核] 1234ms` 或 `[多核] 156ms`），避免玩家混淆單／多執行緒耗時差異；前 5 回合 JIT 暖機期之 `computeMs` 標註為「暖機中」（隱藏具體毫秒數或以灰色弱化提示）。
+   * **中區（CENTER）**：自繪 JavaFX `Canvas` 股價走勢圖，採用**焦點凸顯繪圖法**——玩家自身操盤的公司線條加粗（`3.5px`）並標示即時股價標籤，其餘 10 家對手以半透明細線呈現，並支援切換「僅顯示前 5 強 / 顯示全部 11 家」。
+   * **東區（EAST）**：自動依股價高低動態排序的 `TableView` 財報排行榜（含名次 `#1~#11`、公司名稱、操盤者標籤 `[玩家/AI]`、當前股價、單季漲跌幅與帳上現金餘額）。
    * **南區（SOUTH）**：回歸策略操作台（宣傳預算滑桿、製作水準滑桿、4 種回歸策略單選鈕、即時預估總成本檢核標籤、主動休團開關與「提交決策」按鈕）。
      * **即時預估總成本檢核標籤與裁剪提示**：若 server 回傳的 `PKT_DECISION_ACK` 之 `clampedBudget`/`clampedQuality` 與 client 送出值不同，client 應在即時預估總成本檢核標籤旁顯示「伺服器已裁剪」提示（如灰色小字或圖示），讓玩家得知實際生效值；若 `queuedForNext = true`（表示該決策是在 `LOCKED` 或 `SIMULATING` 期間提交，被排入下一回合），則 `clampedBudget`/`clampedQuality` 為下一回合的裁剪後值，client 顯示「伺服器已裁剪」提示時應標註「（下一回合生效）」，避免玩家誤解為當前回合已生效。此提示不影響休團時 `ecoFlag = 1` 忽略裁剪提示的規則（因休團時 client 統一送 `0.0f`，server 回傳 `0.0f`，兩者相同，不會觸發此提示）。
      * **防連發 Debounce 規範**：debounce（建議 `200 ms`）應套用於**所有觸發 `PKT_DECISION` 的 UI 操作（滑桿拖動、提交按鈕點擊、策略切換）**，避免任何操作路徑觸發 per-connection 每秒 10 次的限頻（`ERR_RATE_LIMITED`）；若玩家明確點擊「提交決策」按鈕，可略過 debounce 延遲立即送出，但客戶端仍須確保每秒總提交次數不超過 10 次。
@@ -402,7 +406,7 @@ static long seed(long gameId, long round, long streamId) {
 ### 3. 系統測試、策略支配性掃描與平衡性驗證計畫
 
 1. **協定與防禦性單元測試**：針對 14 種封包撰寫序列化／反序列化 Round-Trip 測試。
-   * **錯誤攔截測試（驗證回傳正確 `PKT_ERROR` 錯誤碼且不影響其他連線）**：模擬傳送 `payloadLen = 99999999`、`budget = Float.NaN`、非法 `strategyId`（非 `0..3`）、非法 `ecoFlag`（非 `0`/`1`）、非法 `companyId`（非 `0..10` 且非 `-1`）、11 席全滿時送 `companyId = -1`（驗證此路徑不建立 `ClientSession` 且直接同步寫出錯誤幀後關閉 `Socket`）、非法 `parallelMode`（非 `0`/`1`）、client 送 `senderCompanyId = -1` 的 `PKT_CHAT`、client 送 `senderCompanyId` 與自身 `assignedId` 不符的 `PKT_CHAT`、`playerName` 含控制字元與超長字串（`headline > 256B`、`message > 512B`、`playerName > 64B`、`reason > 256B`）、`protoVer = 0` 與 `protoVer = 2`（非 `1`）。
+   * **錯誤攔截測試（驗證回傳正確 `PKT_ERROR` 錯誤碼且不影響其他連線）**：模擬傳送 `payloadLen = 99999999`、`budget = Float.NaN`、非法 `strategyId`（非 `0..3`）、非法 `ecoFlag`（非 `0`/`1`）、非法 `companyId`（非 `0..10` 且非 `-1`）、11 席全滿時送 `companyId = -1`（驗證回傳 `ERR_SEAT_TAKEN` 且保留連線可換席重試，v7.16）、非法 `parallelMode`（非 `0`/`1`）、client 送 `senderCompanyId = -1` 的 `PKT_CHAT`、client 送 `senderCompanyId` 與自身 `assignedId` 不符的 `PKT_CHAT`、`playerName` 含控制字元與超長字串（`headline > 256B`、`message > 512B`、`playerName > 64B`、`reason > 256B`）、`protoVer = 0` 與 `protoVer = 2`（非 `1`）。
    * **有限值超範圍裁剪測試（驗證不觸發 `ERR_INVALID_PARAM`，驗證於 `PKT_DECISION_ACK` 回傳生效值）**：`quality > 3.0`（如 `quality = 4.0`，**驗證 clamp 後以 $\text{quality}_{\text{clamped}} = 3.0$（初始值）計算原始總成本，若超支則進一步觸發資金防呆裁剪得到 $\text{quality}_{\text{effective}}$，並於 `PKT_DECISION_ACK` 回傳 $\text{quality}_{\text{effective}}$**）；`budget > cash`（如 `cash = 50M, budget = 60M`）或原始總成本（未套用 §3.4(2) 的 `min(cash, ...)` 前，以 $\text{quality}_{\text{clamped}}$ 計算）超過現有現金時，驗證伺服器正確觸發資金防呆裁剪下修 `budget`/$\text{quality}_{\text{clamped}}$ 得到最終生效值，並於 `PKT_DECISION_ACK` 回傳裁剪後值（`clampedQuality` 對應 $\text{quality}_{\text{effective}}$）。
 
 > **v7.12 修訂說明（M1）**：於 §7.3 第 1 項 `quality > 3.0` 測試案例更新為明確驗證 $\text{quality}_{\text{clamped}} = 3.0$（初始值）計算原始總成本，超支時觸發資金防呆裁剪得到 $\text{quality}_{\text{effective}}$ 並於 `PKT_DECISION_ACK` 回傳。
@@ -450,7 +454,7 @@ $$\text{rev}_i = \text{BASE\_REV} + \sum_{g=0}^{2} n_g\,\bar{s}_g\,P_{g,i}\,(1 +
 | Fantagio-VisualStar | 97.8／6.69／2.9% | 108.8／5.77／11.9% |
 
 校準後平均名次差 5.73 → 0.88（5.74～6.62）、平均股價差 79.9 → 5.4（103.4～108.8）、勝率 5.9%～11.9%（輔助目標 9% ± 3%：JYP-Star 5.9% 略低於下限 6%，其餘 10 社皆在區間內）。**v7.15 保底掛鉤複測（2026-12-17，1,000 局）**：11 社均價／平均名次／勝率與 v7.14 校準後逐值相同（AI 自對弈全場平均投入約 41M 恆超過門檻 30M，保底恆全額），被動平衡不變。
-6. **多人連線與故障復原壓力測試**：於本機同時開啟 11 個 Swing Client 視窗進行全滿員對戰，並測試中途強制關閉房主視窗與拔除網路（模擬 `SoTimeout` 逾時），驗證房主權限自動移交與 AI 無縫接管機制。
+6. **多人連線與故障復原壓力測試**：於本機同時開啟 11 個 JavaFX Client 視窗進行全滿員對戰，並測試中途強制關閉房主視窗與拔除網路（模擬 `SoTimeout` 逾時），驗證房主權限自動移交與 AI 無縫接管機制。
 7. **模擬結算失敗復原與模式切換保留測試（注入例外）**：於測試樁中向 `SimulationEngine.simulate()` 注入 `RuntimeException` 與模擬超時（`Thread.sleep(11_000)`），驗證伺服器能正確廣播 `PKT_ERROR(ERR_SIMULATION_FAILED)`、強制將狀態重置為 `DECIDING`、確認 `Round` 正確遞增 `1` 且無重試、各公司現金、股價與 `cumRev` 皆維持結算前快照、玩家可正常提交下一回合決策且不卡死在 `SIMULATING`；同時驗證若房主先前已發送 `PKT_MODE_SWITCH`，於 `ERR_SIMULATION_FAILED` 跳過後的下一回合 `PKT_ROUND_START` 該算力模式仍正確生效；另驗證 Round 12 發生 `ERR_SIMULATION_FAILED` 後，`Round` 遞增為 `13` 並正確觸發 `PKT_GAME_OVER`（不進入 Round 13 決策，且不廣播 `PKT_ROUND_START`），與 §2.3 及 §4.1 狀態機圖完全一致。
 8. **伺服器優雅關閉測試**：於對戰進行中在伺服器主控台輸入 `shutdown`，驗證所有在線 Client 均收到 `PKT_ERROR(ERR_SERVER_SHUTDOWN)` 並安全斷線、伺服器 JVM 內無殘留之非守護執行緒（`ForkJoinPool` 與排程器皆已完全終止）。
 
@@ -464,7 +468,7 @@ $$\text{rev}_i = \text{BASE\_REV} + \sum_{g=0}^{2} n_g\,\bar{s}_g\,P_{g,i}\,(1 +
 | :--- | :---: | :--- | :---: | :--- |
 | **第一階段** | 第 1 週 | `Protocol` 幀讀寫工具、`MarketServer` 與雙向心跳 | *組員 A* | 支援 11 視窗連線、原子搶位、聊天室廣播與斷線 AI 接管 |
 | **第二階段** | 第 2 週 | `MarketState` 四階段狀態機與 `SimulationEngine` | *組員 B* | 完成三流 RNG、迴圈外提最佳化、Bit-Exact 驗證與外部選項模型 |
-| **第三階段** | 第 3 週 | `WarRoomApp` 雙畫面 Swing GUI 與動態排行榜 | *組員 C* | 完成 `3×4` 大廳、焦點凸顯股價走勢圖、動態 `JTable` 與新聞跑馬燈 |
+| **第三階段** | 第 3 週 | `WarRoomApp` 雙畫面 JavaFX GUI 與動態排行榜 | *組員 C* | 完成 `3×4` 大廳、焦點凸顯股價走勢圖、動態 `TableView` 與新聞跑馬燈 |
 | **第四階段** | 第 4 週 | `BenchmarkRunner` 數據蒐集、支配性掃描與簡報製作 | *全體組員* | 產出三組規模效能對照表、策略支配性掃描表與 11 視窗壓測 Demo 影片 |
 
 ### 2. 編譯與執行部署指令（JDK 17+）
@@ -475,31 +479,35 @@ $$\text{rev}_i = \text{BASE\_REV} + \sum_{g=0}^{2} n_g\,\bar{s}_g\,P_{g,i}\,(1 +
 
 #### Linux / macOS（Bash）
 ```bash
-mkdir -p out
-javac -encoding UTF-8 -d out $(find src -name "*.java")
+# GUI 需要 JavaFX 21：設定 JAVAFX_HOME（OpenJFX SDK）或改用 Maven（mvn javafx:run）
+export JAVAFX_HOME=/path/to/javafx-sdk-21
+./build.sh
 java -Xmx1G -cp out com.idolmarketmaker.server.MarketServer --port=8888 --cores=8
-java -cp out com.idolmarketmaker.client.WarRoomApp
+./run-client.sh            # 可加 --host=IP --port=N --name=暱稱 --join=公司ID|-1
 java -Xmx2G -cp out com.idolmarketmaker.server.BenchmarkRunner --cores=8 --fans=1000000
+./test.sh                  # 無 JavaFX 時仍完整跑測試（僅略過 GUI 編譯並明示）
 ```
 
-#### Windows（CMD 命令提示字元）
+#### Windows（CMD 命令提示字元，建議 Maven）
 ```cmd
+mvn javafx:run
+java -Xmx1G -cp target\classes com.idolmarketmaker.server.MarketServer --port=8888 --cores=8
+```
+手動方式：下載 OpenJFX SDK 21 後
+```cmd
+set JAVAFX_HOME=C:\path\to\javafx-sdk-21
 if not exist out mkdir out
-dir /s /b src\*.java > sources.txt
-javac -encoding UTF-8 -d out @sources.txt
+dir /s /b src\main\java\*.java > sources.txt
+javac -encoding UTF-8 --module-path %JAVAFX_HOME%\lib --add-modules javafx.controls -d out @sources.txt
+copy src\main\resources\warroom.css out\
 java -Xmx1G -cp out com.idolmarketmaker.server.MarketServer --port=8888 --cores=8
-java -cp out com.idolmarketmaker.client.WarRoomApp
+java --module-path %JAVAFX_HOME%\lib --add-modules javafx.controls -cp out com.idolmarketmaker.client.WarRoomApp
 java -Xmx2G -cp out com.idolmarketmaker.server.BenchmarkRunner --cores=8 --fans=1000000
 ```
 
-#### Windows（PowerShell）
+#### Windows（PowerShell，建議 Maven）
 ```powershell
-New-Item -ItemType Directory -Force -Name out | Out-Null
-Get-ChildItem -Recurse -Filter *.java src | Select-Object -ExpandProperty FullName | Set-Content -Encoding ASCII sources.txt
-javac -encoding UTF-8 -d out "@sources.txt"
-java -Xmx1G -cp out com.idolmarketmaker.server.MarketServer --port=8888 --cores=8
-java -cp out com.idolmarketmaker.client.WarRoomApp
-java -Xmx2G -cp out com.idolmarketmaker.server.BenchmarkRunner --cores=8 --fans=1000000
+mvn javafx:run
 ```
 
 ### 3. 【待實測清單】（需由 `BenchmarkRunner` 執行後填入）
@@ -718,3 +726,19 @@ java -Xmx2G -cp out com.idolmarketmaker.server.BenchmarkRunner --cores=8 --fans=
 | **D1** | 保底改全場平均掛鉤：base = 8 × clamp(全場平均名目投入/30, 0.25, 1.0)，休團同領 | 已實作 | §3.1、§7.3 | 消除全員對稱集體怠惰最優（零投入 106.0→85.8，基準 98.5 不變）；支配性掃描逐值不變。常數集中 `GameConfig`（`BASE_REV_FIELD_THRESHOLD`／`BASE_REV_FLOOR_RATIO`／`baseRevFor`），引擎、閉式掃描、平衡掃描共用同一公式 |
 | **D2** | 三組效能基準實測填入 | 已實測 | §7.2、§8.3 | 100k 單 54.52／多 23.04ms、1M 單 538.16／多 407.81ms、5M 單 2,697.73／多 2,027.92ms（暖機 5、量測 15 中位數；本機 4 邏輯執行緒 CPU 受限） |
 | **D3** | 已知未解項更新 | 已修訂 | §3.1、§7.3、§8.3 | 集體怠惰已處理；殘留：中等投入囚徒困境（結構性揭露）、被動平衡殘差、GUI 未桌面視覺驗證 |
+
+---
+
+## 二十四、 v7.16 修訂摘要表（2026-12-25 JavaFX GUI 與缺陷修正）
+
+| 編號 | 修訂項目 | 修訂狀態 | 對應章節 | 說明 |
+| :---: | :--- | :---: | :--- | :--- |
+| **F1** | GUI 由 Swing 全面改 JavaFX 21：`WarRoomApp`（Application + StackPane 雙畫面 + `warroom.css` 深色主題）、`PriceChartView`（Canvas 取代 `ChartPanel` Graphics2D）、TableView 排行榜、公司卡片改 Button 可鍵盤操作、狀態列 FlowPane 換行不截斷、中文字型執行期偵測（微軟正黑體 → Noto Sans CJK TC → PingFang TC） | 已實作 | §1、§2、§6、§8.2 | server／common／`NetworkClient` 維持零依賴；`NetworkClient` 改 UI 派送器注入（GUI 傳 `Platform::runLater`）。新增 `pom.xml`、`run-client.sh`、`scripts/javafx-env.sh`；`build.sh` 需 JavaFX 21，`test.sh` 無 JavaFX 時明示略過 GUI 編譯但測試完整執行。啟動參數 `--host/--port/--name/--join` |
+| **F2** | 大廳席次可見缺陷：連線即建未加入 session 並先送 `PKT_LOBBY_STATE`；JOIN 失敗保留連線可換席重試；遊戲封包僅廣播已加入者；總 session 上限 64 | 已修正 | §2.1、§5.2、§6 | 舊版交握等待 JOIN，「連線查看席次」永遠收不到狀態，點到被佔席次還被斷線 |
+| **F3** | `PKT_ROUND_START` 新增 `activeMode`（payload 8B → 12B） | 已修訂 | §5.2 | 非房主／中途加入者模式標籤於回合開始即同步，不必等 MARKET_TICK |
+| **F4** | `LOBBY_WAIT`／`GAME_OVER` 決策直接拒絕（`ERR_INVALID_PARAM`）；GUI 賽季結束鎖定決策台 | 已修正 | §2.3、§5.2、§6 | 舊版排入 buffer 被 reset 清空，ACK 誤導「下一回合生效」 |
+| **F5** | Client 送出失敗不再假設成功：`NetworkClient` 送出方法回傳是否實際寫出（含世代重檢防寫入舊 socket）；加入／決策／聊天／模式切換皆依結果更新 UI，聊天失敗保留輸入、過長不靜默截斷 | 已修正 | §6 | 舊版 void 送出在斷線競態下會讓 UI 卡在 joining、ACK 對照錯位、聊天文字遺失 |
+| **F6** | 決策 ACK 對照重同步：同一時間一筆在途、dirty 合併、2 秒逾時清除重送 | 已修正 | §6 | 舊版 ACK 被拒（限頻／參數錯誤）後 FIFO 永久錯位，裁剪提示對照錯誤 |
+| **F7** | 連線位址變更重連：已連線時改 IP／Port 再點卡片，先斷舊連線清席次狀態再連新位址 | 已修正 | §6 | 舊版默默加入舊伺服器 |
+| **F8** | 視覺缺陷：表頭深色底、排行榜欄寬填滿不截現金欄、最小視窗（1100×700）版面不截斷、跑馬燈僅戰情室運轉、暱稱／聊天截斷不切 surrogate pair | 已修正 | §6 | Xvfb 截圖驗證大廳與戰情室（1440×900、1100×700）；Windows 實機視覺仍待確認 |
+| **F9** | 測試 83 → 98：大廳席次先行、版本／佔位重試同連線、未加入不收遊戲封包、ROUND_START activeMode、賽季結束／大廳決策拒絕、NetworkClient 派送與送出回傳 | 已實測 | §7.3 | 本機 JDK 17 + JavaFX 21.0.6 全套 98/98；無 JavaFX 環境同樣 98/98（GUI 編譯略過明示） |

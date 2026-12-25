@@ -2,25 +2,25 @@ package com.idolmarketmaker.client;
 
 import com.idolmarketmaker.common.GameConfig;
 
-import java.awt.BasicStroke;
-import java.awt.Color;
-import java.awt.Dimension;
-import java.awt.Font;
-import java.awt.FontMetrics;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-import javax.swing.JPanel;
+import javafx.scene.canvas.Canvas;
+import javafx.scene.canvas.GraphicsContext;
+import javafx.scene.layout.Region;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.StrokeLineCap;
+import javafx.scene.shape.StrokeLineJoin;
+import javafx.scene.text.Font;
+import javafx.scene.text.FontWeight;
+import javafx.scene.text.Text;
 
 /**
- * 11 社股價走勢圖（規格 §6 中區）：Graphics2D 焦點凸顯繪圖法。
+ * 11 社股價走勢圖（規格 §6 中區）：JavaFX Canvas 焦點凸顯繪圖法。
  *
  * <ul>
- *   <li>深色背景 {@code #181A20}，抗鋸齒、格線、回合／股價軸標籤。</li>
+ *   <li>深色背景 {@code #181A20}，格線、回合／股價軸標籤。</li>
  *   <li>玩家自身公司（focus）以 3.5px 粗線繪製並標示即時股價標籤，
  *       其餘公司以半透明細線呈現。</li>
  *   <li>{@code top5Only} 時僅繪製最新股價前 5 名，focus 若不在前 5 名
@@ -28,49 +28,72 @@ import javax.swing.JPanel;
  *   <li>X 軸固定為 Round 0..{@link GameConfig#TOTAL_ROUNDS}，
  *       {@code priceHistory.get(k)} 為 Round k 結算後股價（[0] 為初始股價），
  *       線條隨回合推進由左向右生長。</li>
+ *   <li>尺寸變更自動重繪（Canvas 隨 Region 拉伸），不需呼叫端處理。</li>
  * </ul>
  *
- * <p>所有方法皆應在 Swing EDT 上呼叫（setData 內含 repaint）。</p>
+ * <p>所有方法皆應在 FX Application Thread 上呼叫。</p>
  */
-public final class ChartPanel extends JPanel {
+public final class PriceChartView extends Region {
 
-    private static final long serialVersionUID = 1L;
+    public static final Color BACKGROUND = Color.web("#181A20");
 
-    public static final Color BACKGROUND = new Color(0x18, 0x1A, 0x20);
-
-    private static final Color GRID = new Color(0x2C, 0x30, 0x3A);
-    private static final Color AXIS_TEXT = new Color(0x9A, 0xA0, 0xAE);
-    private static final Color EMPTY_TEXT = new Color(0x6B, 0x72, 0x80);
+    private static final Color GRID = Color.web("#2C303A");
+    private static final Color AXIS_TEXT = Color.web("#9AA0AE");
+    private static final Color EMPTY_TEXT = Color.web("#6B7280");
 
     /** 11 社固定配色（深色底上可辨識），索引即 companyId。 */
     private static final Color[] COMPANY_COLORS = {
-            new Color(0x4F, 0xC3, 0xF7), // 0 HYBE-X
-            new Color(0xFF, 0x8A, 0x65), // 1 SM-Lab
-            new Color(0xAE, 0xD5, 0x81), // 2 JYP-Star
-            new Color(0xFF, 0xD5, 0x4F), // 3 YG-Black
-            new Color(0xBA, 0x68, 0xC8), // 4 Kakao-Melon
-            new Color(0x4D, 0xB6, 0xAC), // 5 CJ-Mnet
-            new Color(0xF0, 0x62, 0x92), // 6 CUBE-CubeX
-            new Color(0x90, 0xA4, 0xAE), // 7 FNC-BandLive
-            new Color(0xDC, 0xE7, 0x75), // 8 Blitzway
-            new Color(0x79, 0x86, 0xCB), // 9 RBW-VocalHaus
-            new Color(0xFF, 0xB7, 0x4D)  // 10 Fantagio
+            Color.web("#4FC3F7"), // 0 HYBE-X
+            Color.web("#FF8A65"), // 1 SM-Lab
+            Color.web("#AED581"), // 2 JYP-Star
+            Color.web("#FFD54F"), // 3 YG-Black
+            Color.web("#BA68C8"), // 4 Kakao-Melon
+            Color.web("#4DB6AC"), // 5 CJ-Mnet
+            Color.web("#F06292"), // 6 CUBE-CubeX
+            Color.web("#90A4AE"), // 7 FNC-BandLive
+            Color.web("#DCE775"), // 8 Blitzway
+            Color.web("#7986CB"), // 9 RBW-VocalHaus
+            Color.web("#FFB74D")  // 10 Fantagio
     };
 
-    private static final int MARGIN_LEFT = 58;
-    private static final int MARGIN_RIGHT = 26;
-    private static final int MARGIN_TOP = 20;
-    private static final int MARGIN_BOTTOM = 36;
+    private static final double MARGIN_LEFT = 58;
+    private static final double MARGIN_RIGHT = 26;
+    private static final double MARGIN_TOP = 20;
+    private static final double MARGIN_BOTTOM = 36;
     private static final int GRID_ROWS = 5;
 
+    private final Canvas canvas = new Canvas(680, 440);
+    private String fontFamily;
     private List<float[]> priceHistory = List.of();
     private int focusCompanyId = -1;
     private boolean top5Only;
 
-    public ChartPanel() {
-        setBackground(BACKGROUND);
-        setPreferredSize(new Dimension(680, 440));
-        setMinimumSize(new Dimension(320, 240));
+    public PriceChartView() {
+        getChildren().add(canvas);
+        setPrefSize(680, 440);
+        setMinSize(280, 240);
+        widthProperty().addListener((obs, oldW, newW) -> {
+            canvas.setWidth(Math.max(1, newW.doubleValue()));
+            redraw();
+        });
+        heightProperty().addListener((obs, oldH, newH) -> {
+            canvas.setHeight(Math.max(1, newH.doubleValue()));
+            redraw();
+        });
+    }
+
+    /** 設定繪圖字型家族（如 Microsoft JhengHei）；null 用系統預設。 */
+    public void setFontFamily(String fontFamily) {
+        this.fontFamily = fontFamily;
+        redraw();
+    }
+
+    private Font font(double size) {
+        return fontFamily == null ? Font.font(size) : Font.font(fontFamily, size);
+    }
+
+    private Font boldFont(double size) {
+        return Font.font(fontFamily, FontWeight.BOLD, size);
     }
 
     /** 公司固定配色，供排行榜／大廳卡片共用同一色票。 */
@@ -79,6 +102,15 @@ public final class ChartPanel extends JPanel {
             return AXIS_TEXT;
         }
         return COMPANY_COLORS[companyId];
+    }
+
+    /** 公司配色的 CSS hex（#RRGGBB），供 inline style 使用。 */
+    public static String colorCss(int companyId) {
+        Color c = colorFor(companyId);
+        return String.format("#%02X%02X%02X",
+                (int) Math.round(c.getRed() * 255),
+                (int) Math.round(c.getGreen() * 255),
+                (int) Math.round(c.getBlue() * 255));
     }
 
     /**
@@ -95,7 +127,7 @@ public final class ChartPanel extends JPanel {
         this.priceHistory = copy;
         this.focusCompanyId = focusCompanyId;
         this.top5Only = top5Only;
-        repaint();
+        redraw();
     }
 
     /** {@link #setData(List, int, boolean)} 的陣列版本（對應 JOIN_RESULT 的 float[][]）。 */
@@ -104,58 +136,46 @@ public final class ChartPanel extends JPanel {
                 focusCompanyId, top5Only);
     }
 
-    @Override
-    protected void paintComponent(Graphics g) {
-        super.paintComponent(g);
-        Graphics2D g2 = (Graphics2D) g.create();
-        try {
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
-                    RenderingHints.VALUE_ANTIALIAS_ON);
-            g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,
-                    RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-            paintChart(g2);
-        } finally {
-            g2.dispose();
+    private void redraw() {
+        double width = canvas.getWidth();
+        double height = canvas.getHeight();
+        if (width <= 0 || height <= 0) {
+            return;
         }
-    }
-
-    private void paintChart(Graphics2D g2) {
-        int width = getWidth();
-        int height = getHeight();
-        g2.setColor(BACKGROUND);
-        g2.fillRect(0, 0, width, height);
+        GraphicsContext gc = canvas.getGraphicsContext2D();
+        gc.setFill(BACKGROUND);
+        gc.fillRect(0, 0, width, height);
 
         List<Integer> visible = visibleCompanies();
         if (visible.isEmpty() || !hasAnyPoint(visible)) {
-            g2.setColor(EMPTY_TEXT);
-            g2.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 15));
+            gc.setFill(EMPTY_TEXT);
+            gc.setFont(font(15));
             String text = "尚無股價資料，等待回合結算…";
-            FontMetrics fm = g2.getFontMetrics();
-            g2.drawString(text, (width - fm.stringWidth(text)) / 2, height / 2);
+            gc.fillText(text, (width - textWidth(text, gc.getFont())) / 2, height / 2);
             return;
         }
 
-        int plotX = MARGIN_LEFT;
-        int plotY = MARGIN_TOP;
-        int plotW = Math.max(10, width - MARGIN_LEFT - MARGIN_RIGHT);
-        int plotH = Math.max(10, height - MARGIN_TOP - MARGIN_BOTTOM);
+        double plotX = MARGIN_LEFT;
+        double plotY = MARGIN_TOP;
+        double plotW = Math.max(10, width - MARGIN_LEFT - MARGIN_RIGHT);
+        double plotH = Math.max(10, height - MARGIN_TOP - MARGIN_BOTTOM);
         int maxRound = Math.max(GameConfig.TOTAL_ROUNDS, priceHistory.size() - 1);
 
         double[] range = priceRange(visible);
         double minPrice = range[0];
         double maxPrice = range[1];
 
-        drawGridAndAxes(g2, plotX, plotY, plotW, plotH, maxRound, minPrice, maxPrice);
+        drawGridAndAxes(gc, plotX, plotY, plotW, plotH, maxRound, minPrice, maxPrice);
 
         // 先畫非 focus（半透明細線），最後畫 focus（粗線 + 標籤），確保焦點在最上層。
         for (int companyId : visible) {
             if (companyId != focusCompanyId) {
-                drawSeries(g2, companyId, false, plotX, plotY, plotW, plotH,
+                drawSeries(gc, companyId, false, plotX, plotY, plotW, plotH,
                         maxRound, minPrice, maxPrice);
             }
         }
         if (focusCompanyId >= 0 && visible.contains(focusCompanyId)) {
-            drawSeries(g2, focusCompanyId, true, plotX, plotY, plotW, plotH,
+            drawSeries(gc, focusCompanyId, true, plotX, plotY, plotW, plotH,
                     maxRound, minPrice, maxPrice);
         }
     }
@@ -176,7 +196,16 @@ public final class ChartPanel extends JPanel {
         }
         List<Integer> ranked = new ArrayList<>(all);
         ranked.sort((a, b) -> {
-            int cmp = Float.compare(priceAt(latest, b), priceAt(latest, a));
+            // NaN 視為最低，避免資料缺漏的公司被排進前 5（Float.compare 將 NaN 視為最大）。
+            float pa = priceAt(latest, a);
+            float pb = priceAt(latest, b);
+            if (Float.isNaN(pa) || Float.isNaN(pb)) {
+                if (Float.isNaN(pa) && Float.isNaN(pb)) {
+                    return Integer.compare(a, b);
+                }
+                return Float.isNaN(pa) ? 1 : -1;
+            }
+            int cmp = Float.compare(pb, pa);
             return cmp != 0 ? cmp : Integer.compare(a, b);
         });
         List<Integer> top = new ArrayList<>(ranked.subList(0, Math.min(5, ranked.size())));
@@ -227,59 +256,61 @@ public final class ChartPanel extends JPanel {
         return new double[]{min - pad, max + pad};
     }
 
-    private void drawGridAndAxes(Graphics2D g2, int plotX, int plotY, int plotW, int plotH,
+    private void drawGridAndAxes(GraphicsContext gc, double plotX, double plotY,
+                                 double plotW, double plotH,
                                  int maxRound, double minPrice, double maxPrice) {
-        g2.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
-        FontMetrics fm = g2.getFontMetrics();
+        Font axisFont = font(11);
+        gc.setFont(axisFont);
+        gc.setLineWidth(1.0);
 
         // 水平格線 + 股價刻度
         for (int i = 0; i <= GRID_ROWS; i++) {
-            int y = plotY + (int) Math.round(plotH * (double) i / GRID_ROWS);
-            g2.setColor(GRID);
-            g2.setStroke(new BasicStroke(1.0f));
-            g2.drawLine(plotX, y, plotX + plotW, y);
+            double y = plotY + plotH * i / GRID_ROWS;
+            gc.setStroke(GRID);
+            gc.strokeLine(plotX, y, plotX + plotW, y);
             double price = maxPrice - (maxPrice - minPrice) * i / GRID_ROWS;
             String label = String.format("%.0f", price);
-            g2.setColor(AXIS_TEXT);
-            g2.drawString(label, plotX - fm.stringWidth(label) - 8,
-                    y + fm.getAscent() / 2 - 1);
+            gc.setFill(AXIS_TEXT);
+            gc.fillText(label, plotX - textWidth(label, axisFont) - 8, y + 4);
         }
 
         // 垂直格線 + 回合刻度（R0..R12）
         for (int round = 0; round <= maxRound; round++) {
-            int x = xForRound(round, plotX, plotW, maxRound);
-            g2.setColor(GRID);
-            g2.drawLine(x, plotY, x, plotY + plotH);
+            double x = xForRound(round, plotX, plotW, maxRound);
+            gc.setStroke(GRID);
+            gc.strokeLine(x, plotY, x, plotY + plotH);
             String label = "R" + round;
-            g2.setColor(AXIS_TEXT);
-            g2.drawString(label, x - fm.stringWidth(label) / 2,
-                    plotY + plotH + fm.getAscent() + 6);
+            gc.setFill(AXIS_TEXT);
+            gc.fillText(label, x - textWidth(label, axisFont) / 2, plotY + plotH + 16);
         }
 
         // 軸標題
-        g2.setColor(AXIS_TEXT);
-        g2.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 11));
-        g2.drawString("股價", 6, plotY - 6);
+        Font titleFont = boldFont(11);
+        gc.setFill(AXIS_TEXT);
+        gc.setFont(titleFont);
+        gc.fillText("股價", 6, plotY - 6);
         String xTitle = "回合";
-        g2.drawString(xTitle, plotX + plotW - fm.stringWidth(xTitle),
-                plotY + plotH + fm.getAscent() + 22);
+        gc.fillText(xTitle, plotX + plotW - textWidth(xTitle, titleFont),
+                plotY + plotH + 30);
     }
 
-    private void drawSeries(Graphics2D g2, int companyId, boolean focus,
-                            int plotX, int plotY, int plotW, int plotH,
+    private void drawSeries(GraphicsContext gc, int companyId, boolean focus,
+                            double plotX, double plotY, double plotW, double plotH,
                             int maxRound, double minPrice, double maxPrice) {
         Color base = colorFor(companyId);
         Color color = focus ? base
-                : new Color(base.getRed(), base.getGreen(), base.getBlue(), 110);
-        g2.setColor(color);
-        g2.setStroke(new BasicStroke(focus ? 3.5f : 1.2f,
-                BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                : Color.color(base.getRed(), base.getGreen(), base.getBlue(), 110.0 / 255.0);
+        gc.setStroke(color);
+        gc.setFill(color);
+        gc.setLineWidth(focus ? 3.5 : 1.2);
+        gc.setLineCap(StrokeLineCap.ROUND);
+        gc.setLineJoin(StrokeLineJoin.ROUND);
 
-        int prevX = 0;
-        int prevY = 0;
+        double prevX = 0;
+        double prevY = 0;
         boolean hasPrev = false;
-        int lastX = 0;
-        int lastY = 0;
+        double lastX = 0;
+        double lastY = 0;
         float lastPrice = Float.NaN;
 
         for (int round = 0; round < priceHistory.size(); round++) {
@@ -288,10 +319,10 @@ public final class ChartPanel extends JPanel {
                 hasPrev = false;
                 continue;
             }
-            int x = xForRound(round, plotX, plotW, maxRound);
-            int y = yForPrice(price, plotY, plotH, minPrice, maxPrice);
+            double x = xForRound(round, plotX, plotW, maxRound);
+            double y = yForPrice(price, plotY, plotH, minPrice, maxPrice);
             if (hasPrev) {
-                g2.drawLine(prevX, prevY, x, y);
+                gc.strokeLine(prevX, prevY, x, y);
             }
             prevX = x;
             prevY = y;
@@ -305,38 +336,42 @@ public final class ChartPanel extends JPanel {
             return;
         }
         // 最新點圓點；focus 額外標示公司名 + 即時股價。
-        int r = focus ? 4 : 2;
-        g2.fillOval(lastX - r, lastY - r, r * 2, r * 2);
+        double r = focus ? 4 : 2;
+        gc.fillOval(lastX - r, lastY - r, r * 2, r * 2);
         if (focus) {
             String name = companyId < GameConfig.COMPANY_NAMES.length
                     ? GameConfig.COMPANY_NAMES[companyId] : ("#" + companyId);
             String label = String.format("%s  %.1f", name, lastPrice);
-            g2.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
-            FontMetrics fm = g2.getFontMetrics();
-            int textW = fm.stringWidth(label);
-            int labelX = lastX + 10;
-            if (labelX + textW > getWidth() - 4) {
+            Font labelFont = boldFont(13);
+            gc.setFont(labelFont);
+            double textW = textWidth(label, labelFont);
+            double labelX = lastX + 10;
+            if (labelX + textW > canvas.getWidth() - 4) {
                 labelX = Math.max(4, lastX - textW - 10);
             }
-            int labelY = Math.max(fm.getAscent() + 2,
-                    Math.min(getHeight() - 4, lastY + fm.getAscent() / 2 - 1));
+            double labelY = Math.max(16, Math.min(canvas.getHeight() - 4, lastY + 4));
             // 深色描邊底，提升標籤在線條上的可讀性。
-            g2.setColor(new Color(0x18, 0x1A, 0x20, 200));
-            g2.fillRoundRect(labelX - 4, labelY - fm.getAscent() - 2,
-                    textW + 8, fm.getHeight() + 4, 6, 6);
-            g2.setColor(base);
-            g2.drawString(label, labelX, labelY);
+            gc.setFill(Color.color(0x18 / 255.0, 0x1A / 255.0, 0x20 / 255.0, 200.0 / 255.0));
+            gc.fillRoundRect(labelX - 4, labelY - 14, textW + 8, 20, 6, 6);
+            gc.setFill(base);
+            gc.fillText(label, labelX, labelY);
         }
     }
 
-    private static int xForRound(int round, int plotX, int plotW, int maxRound) {
-        return plotX + (int) Math.round(plotW * (double) round / Math.max(1, maxRound));
+    private static double textWidth(String text, Font font) {
+        Text measure = new Text(text);
+        measure.setFont(font);
+        return measure.getLayoutBounds().getWidth();
     }
 
-    private static int yForPrice(double price, int plotY, int plotH,
-                                 double minPrice, double maxPrice) {
+    private static double xForRound(int round, double plotX, double plotW, int maxRound) {
+        return plotX + plotW * round / Math.max(1, maxRound);
+    }
+
+    private static double yForPrice(double price, double plotY, double plotH,
+                                    double minPrice, double maxPrice) {
         double ratio = (price - minPrice) / (maxPrice - minPrice);
-        return plotY + (int) Math.round(plotH * (1.0 - ratio));
+        return plotY + plotH * (1.0 - ratio);
     }
 
     private static float priceAt(float[] row, int companyId) {

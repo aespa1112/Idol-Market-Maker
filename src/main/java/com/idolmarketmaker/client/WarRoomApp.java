@@ -3,85 +3,81 @@ package com.idolmarketmaker.client;
 import com.idolmarketmaker.common.GameConfig;
 import com.idolmarketmaker.common.Protocol;
 
-import java.awt.BorderLayout;
-import java.awt.CardLayout;
-import java.awt.Color;
-import java.awt.Component;
-import java.awt.Cursor;
-import java.awt.Dimension;
-import java.awt.FlowLayout;
-import java.awt.Font;
-import java.awt.Graphics;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
-import java.awt.GridLayout;
-import java.awt.Insets;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
-import java.awt.event.WindowAdapter;
-import java.awt.event.WindowEvent;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
-import javax.swing.BorderFactory;
-import javax.swing.Box;
-import javax.swing.BoxLayout;
-import javax.swing.ButtonGroup;
-import javax.swing.JButton;
-import javax.swing.JCheckBox;
-import javax.swing.JFrame;
-import javax.swing.JLabel;
-import javax.swing.JOptionPane;
-import javax.swing.JPanel;
-import javax.swing.JProgressBar;
-import javax.swing.JRadioButton;
-import javax.swing.JScrollPane;
-import javax.swing.JSlider;
-import javax.swing.JTable;
-import javax.swing.JTextArea;
-import javax.swing.JTextField;
-import javax.swing.SwingConstants;
-import javax.swing.SwingUtilities;
-import javax.swing.Timer;
-import javax.swing.UIManager;
-import javax.swing.border.Border;
-import javax.swing.table.DefaultTableCellRenderer;
-import javax.swing.table.DefaultTableModel;
+import javafx.animation.AnimationTimer;
+import javafx.animation.KeyFrame;
+import javafx.animation.PauseTransition;
+import javafx.animation.Timeline;
+import javafx.application.Application;
+import javafx.application.Platform;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.Node;
+import javafx.scene.Scene;
+import javafx.scene.control.Alert;
+import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.ProgressBar;
+import javafx.scene.control.RadioButton;
+import javafx.scene.control.Slider;
+import javafx.scene.control.TableCell;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableRow;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
+import javafx.scene.control.ToggleGroup;
+import javafx.scene.control.Tooltip;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.ColumnConstraints;
+import javafx.scene.layout.FlowPane;
+import javafx.scene.layout.GridPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Pane;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.RowConstraints;
+import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Rectangle;
+import javafx.scene.text.Font;
+import javafx.scene.text.Text;
+import javafx.stage.Stage;
+import javafx.util.Duration;
 
 /**
- * 《造星操盤手 Idol Market Maker》Swing 戰情室（規格 §6）。
+ * 《造星操盤手 Idol Market Maker》JavaFX 戰情室（規格 §6，v7.16 起取代 Swing 版）。
  *
- * <p>CardLayout 雙畫面：連線大廳（3×4 公司卡片）與戰情室
- * （BorderLayout 五區：北回合／倒數／模式／跑馬燈、中走勢圖、東排行榜、
- * 南決策台、西聊天室）。深色金融終端配色，背景 {@code #181A20}。</p>
+ * <p>StackPane 雙畫面：連線大廳（3×4 公司卡片，可鍵盤操作）與戰情室
+ * （BorderPane 五區：北回合／倒數／模式／跑馬燈、中走勢圖、東排行榜、
+ * 南決策台、西聊天室）。深色金融終端配色，背景 {@code #181A20}，
+ * 樣式見 {@code warroom.css}。</p>
  *
- * <p>執行緒：{@link NetworkClient} 已將非心跳封包派送至 EDT，
- * 本類別所有 listener 回呼與 UI 更新皆在 EDT；連線（阻塞）另開背景執行緒。
- * 決策送出採 200ms debounce + 本地限頻（每秒 &le; 10 次），
- * 提交按鈕立即送出但仍受限頻保護；每回合 ROUND_START 自動送出目前決策，
- * 確保未操作滑桿時也有決策登記。</p>
+ * <p>執行緒：{@link NetworkClient} 經 {@code Platform::runLater} 派送，
+ * 本類別所有 listener 回呼與 UI 更新皆在 FX Application Thread；
+ * 連線（阻塞）另開背景執行緒。決策送出採 200ms debounce + 本地限頻
+ * （每秒 &le; 10 次），且同一時間只允許一筆未確認決策在途：
+ * ACK 遺失／被拒時以 2 秒逾時重同步，避免 ACK 對照 FIFO 永久錯位。
+ * 每回合 ROUND_START 自動送出目前決策，確保未操作滑桿時也有決策登記。</p>
+ *
+ * <p>啟動參數（皆可選）：{@code --host=IP --port=N --name=暱稱 --join=公司ID|-1}；
+ * 給了 host 先連線查看席次，給了 join 直接連線加入該席（-1 隨機）。</p>
  */
-public final class WarRoomApp implements NetworkClient.Listener {
+public final class WarRoomApp extends Application implements NetworkClient.Listener {
 
-    private static final String CARD_LOBBY = "lobby";
-    private static final String CARD_WAR = "war";
-
-    private static final Color BG = new Color(0x18, 0x1A, 0x20);
-    private static final Color PANEL = new Color(0x1F, 0x22, 0x2B);
-    private static final Color PANEL_DARK = new Color(0x16, 0x18, 0x1E);
-    private static final Color BORDER = new Color(0x33, 0x38, 0x45);
-    private static final Color FG = new Color(0xE8, 0xEA, 0xF0);
-    private static final Color MUTED = new Color(0x9A, 0xA0, 0xAE);
-    private static final Color ACCENT = new Color(0x4F, 0xC3, 0xF7);
-    private static final Color GOOD = new Color(0x66, 0xBB, 0x6A);
-    private static final Color BAD = new Color(0xEF, 0x53, 0x50);
-    private static final Color WARN = new Color(0xFF, 0xCA, 0x28);
-    // 台股慣例：紅漲綠跌
-    private static final Color UP = new Color(0xEF, 0x53, 0x50);
-    private static final Color DOWN = new Color(0x66, 0xBB, 0x6A);
+    private static final String GOOD = "#66BB6A";
+    private static final String BAD = "#EF5350";
+    private static final String WARN = "#FFCA28";
+    private static final String ACCENT = "#4FC3F7";
+    private static final String MUTED = "#9AA0AE";
 
     /** 11 社定位風格（規格 §3.2），索引即 companyId。 */
     private static final String[] COMPANY_STYLES = {
@@ -93,67 +89,76 @@ public final class WarRoomApp implements NetworkClient.Listener {
     private static final int DEBOUNCE_MS = 200;
     private static final int MAX_DECISIONS_PER_SECOND = 10;
     private static final long MIN_CHAT_INTERVAL_MS = 550; // 伺服器限頻 2 則/秒
-    private static final int MAX_CHAT_CHARS = 150;        // modified UTF-8 <= 512B 的安全上限
+    private static final int MAX_CHAT_BYTES = 512;        // modified UTF-8 上限（規格 §5.2）
+    private static final int ACK_TIMEOUT_MS = 2000;
 
-    /** 已送出決策的紀錄，供 DECISION_ACK 對照裁剪（FIFO 對應伺服器逐筆 ACK）。 */
+    /** 已送出且等待 ACK 的決策，供裁剪對照（同一時間至多一筆在途）。 */
     private record SentDecision(float budget, float quality, boolean eco) {
     }
 
-    private final NetworkClient client = new NetworkClient(this);
-    private final JFrame frame = new JFrame("造星操盤手 Idol Market Maker — 戰情室");
-    private final CardLayout cards = new CardLayout();
-    private final JPanel root = new JPanel(cards);
+    /** 排行榜列資料（rank 依股價排序後固定，表格不開放使用者重排）。 */
+    private record LeaderRow(int rank, int companyId, String company, String operator,
+                             String price, String change, double changePct, String cash) {
+    }
+
+    private final NetworkClient client = new NetworkClient(this, Platform::runLater);
+
+    private Stage stage;
+    private StackPane root;
+    private Node lobbyPane;
+    private Node warPane;
+    private String fontFamily;
+    private int alertShowing;
 
     // ---- 大廳元件 ----
-    private final JTextField hostField = new JTextField("127.0.0.1", 12);
-    private final JTextField portField = new JTextField(String.valueOf(GameConfig.DEFAULT_PORT), 6);
-    private final JTextField nameField = new JTextField("社長", 12);
-    private final JButton connectButton = new JButton("連線");
-    private final JLabel statusLight = new JLabel("●");
-    private final JLabel statusLabel = new JLabel("未連線：輸入伺服器位址後，點選公司卡片加入");
-    private final JPanel[] companyCards = new JPanel[GameConfig.NUM_COMPANIES];
-    private final JLabel[] cardSeatLabels = new JLabel[GameConfig.NUM_COMPANIES];
+    private final TextField hostField = new TextField("127.0.0.1");
+    private final TextField portField =
+            new TextField(String.valueOf(GameConfig.DEFAULT_PORT));
+    private final TextField nameField = new TextField("社長");
+    private final Button connectButton = new Button("連線");
+    private final Label statusLight = new Label("●");
+    private final Label statusLabel = new Label("未連線：輸入伺服器位址後，點選公司卡片加入");
+    private final Button[] companyCards = new Button[GameConfig.NUM_COMPANIES];
+    private final Label[] cardSeatLabels = new Label[GameConfig.NUM_COMPANIES];
+    private Button randomCard;
 
     // ---- 戰情室元件 ----
-    private final JLabel roundLabel = new JLabel("Round – / " + GameConfig.TOTAL_ROUNDS);
-    private final JProgressBar countdownBar = new JProgressBar(0, 1000);
-    private final JLabel countdownLabel = new JLabel("");
-    private final JButton modeButton = new JButton();
-    private final JLabel modeLabel = new JLabel();
-    private final JLabel computeLabel = new JLabel("結算耗時：—");
-    private final JLabel fanLabel = new JLabel("粉絲規模：—");
-    private final MarqueePanel marquee = new MarqueePanel();
-    private final JLabel ownCompanyLabel = new JLabel("");
-    private final JCheckBox top5Check = new JCheckBox("僅顯示前 5 強");
-    private final ChartPanel chart = new ChartPanel();
-    private final DefaultTableModel tableModel = new DefaultTableModel(
-            new String[]{"名次", "公司", "操盤者", "股價", "漲跌幅", "現金 (M)"}, 0) {
-        @Override
-        public boolean isCellEditable(int row, int column) {
-            return false;
-        }
-    };
-    private final JTable table = new JTable(tableModel);
-    private final JTextArea chatArea = new JTextArea();
-    private final JTextField chatField = new JTextField();
-    private final JSlider budgetSlider = new JSlider(0, 1000, 370);
-    private final JLabel budgetValueLabel = new JLabel("");
-    private final JSlider qualitySlider = new JSlider(5, 30, 15);
-    private final JLabel qualityValueLabel = new JLabel("");
-    private final JRadioButton[] strategyButtons =
-    new JRadioButton[GameConfig.STRATEGY_NAMES.length];
-    private final JCheckBox ecoCheck = new JCheckBox(
+    private final Label roundLabel = new Label("Round – / " + GameConfig.TOTAL_ROUNDS);
+    private final ProgressBar countdownBar = new ProgressBar(0);
+    private final Label countdownLabel = new Label("");
+    private final Button modeButton = new Button();
+    private final Label modeLabel = new Label();
+    private final Label computeLabel = new Label("結算耗時：—");
+    private final Label fanLabel = new Label("粉絲規模：—");
+    private final MarqueePane marquee = new MarqueePane();
+    private final Label ownCompanyLabel = new Label("");
+    private final CheckBox top5Check = new CheckBox("僅顯示前 5 強");
+    private final PriceChartView chart = new PriceChartView();
+    private final TableView<LeaderRow> table = new TableView<>();
+    private final TextArea chatArea = new TextArea();
+    private final TextField chatField = new TextField();
+    private final Slider budgetSlider = new Slider(0, 1000, 370);
+    private final Label budgetValueLabel = new Label("");
+    private final Slider qualitySlider = new Slider(5, 30, 15);
+    private final Label qualityValueLabel = new Label("");
+    private final RadioButton[] strategyButtons =
+            new RadioButton[GameConfig.STRATEGY_NAMES.length];
+    private final CheckBox ecoCheck = new CheckBox(
             String.format("主動休團（維持費 %.0fM）", GameConfig.ECO_OPEX));
-    private final JLabel costLabel = new JLabel("");
-    private final JLabel ackLabel = new JLabel("");
-    private final JLabel transientLabel = new JLabel("");
-    private final JButton submitButton = new JButton("提交決策");
+    private final Label costLabel = new Label("");
+    private final Label ackLabel = new Label("");
+    private final Label transientLabel = new Label("");
+    private final Button submitButton = new Button("提交決策");
 
-    // ---- 計時器（皆在 EDT 觸發）----
-    private final Timer countdownTimer = new Timer(100, e -> tickCountdown());
-    private final Timer debounceTimer = new Timer(DEBOUNCE_MS, e -> submitDecision());
-    private final Timer retryTimer = new Timer(120, e -> submitDecision());
-    private final Timer transientTimer = new Timer(3000, e -> transientLabel.setText(""));
+    // ---- 計時器（皆在 FX 執行緒觸發）----
+    private final Timeline countdownTimer = new Timeline(
+            new KeyFrame(Duration.millis(100), e -> tickCountdown()));
+    private final PauseTransition debounceTimer =
+            new PauseTransition(Duration.millis(DEBOUNCE_MS));
+    private final PauseTransition retryTimer = new PauseTransition(Duration.millis(120));
+    private final PauseTransition transientTimer = new PauseTransition(Duration.seconds(3));
+    private final PauseTransition ackTimeoutTimer =
+            new PauseTransition(Duration.millis(ACK_TIMEOUT_MS));
 
     // ---- 遊戲狀態 ----
     private int assignedId = -1;
@@ -162,7 +167,10 @@ public final class WarRoomApp implements NetworkClient.Listener {
     private boolean inWarRoom;
     private boolean connecting;
     private boolean joining;
+    private boolean gameOver;
     private String myName = "";
+    private String connectedHost;
+    private int connectedPort = -1;
     private int currentRound;
     private int activeMode;
     private int pendingMode;
@@ -173,238 +181,212 @@ public final class WarRoomApp implements NetworkClient.Listener {
     private final float[] revenues = new float[GameConfig.NUM_COMPANIES];
     private final byte[] seatType = new byte[GameConfig.NUM_COMPANIES];
     private final String[] playerNames = new String[GameConfig.NUM_COMPANIES];
-    private int[] tableOrder = new int[0];
 
     private long countdownEndAt;
     private long countdownWindowMs;
     private boolean suppressDecisionEvents;
-    private final ArrayDeque<SentDecision> sentQueue = new ArrayDeque<>();
+    private SentDecision pendingAck;
+    private boolean decisionDirty;
     private final ArrayDeque<Long> decisionSendTimes = new ArrayDeque<>();
     private long lastChatSentAt;
 
-    public WarRoomApp() {
+    public static void main(String[] args) {
+        launch(args);
+    }
+
+    @Override
+    public void start(Stage primaryStage) {
+        this.stage = primaryStage;
         Arrays.fill(cash, (float) GameConfig.INITIAL_CASH);
         Arrays.fill(prices, (float) GameConfig.INITIAL_PRICE);
         Arrays.fill(playerNames, "");
-        debounceTimer.setRepeats(false);
-        retryTimer.setRepeats(false);
-        transientTimer.setRepeats(false);
+        fontFamily = detectFontFamily();
+        chart.setFontFamily(fontFamily);
 
-        root.setBackground(BG);
-        root.add(buildLobby(), CARD_LOBBY);
-        root.add(buildWarRoom(), CARD_WAR);
-        cards.show(root, CARD_LOBBY);
+        countdownTimer.setCycleCount(Timeline.INDEFINITE);
+        debounceTimer.setOnFinished(e -> submitDecision());
+        retryTimer.setOnFinished(e -> submitDecision());
+        transientTimer.setOnFinished(e -> transientLabel.setText(""));
+        ackTimeoutTimer.setOnFinished(e -> onAckTimeout());
 
-        frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        frame.setContentPane(root);
-        frame.setSize(1440, 900);
-        frame.setMinimumSize(new Dimension(1100, 700));
-        frame.setLocationRelativeTo(null);
-        frame.addWindowListener(new WindowAdapter() {
-            @Override
-            public void windowClosing(WindowEvent e) {
-                client.close();
-            }
-        });
+        lobbyPane = buildLobby();
+        warPane = buildWarRoom();
+        warPane.setVisible(false);
+        root = new StackPane(lobbyPane, warPane);
+        if (fontFamily != null) {
+            root.setStyle("-fx-font-family: '" + fontFamily + "';");
+        }
+
+        Scene scene = new Scene(root, 1440, 900);
+        scene.getStylesheets().add(
+                getClass().getResource("/warroom.css").toExternalForm());
+        primaryStage.setTitle("造星操盤手 Idol Market Maker — 戰情室");
+        primaryStage.setScene(scene);
+        primaryStage.setMinWidth(1100);
+        primaryStage.setMinHeight(700);
+        primaryStage.show();
+
         refreshLobbyCards();
         refreshDecisionLabels();
         refreshCostLabel();
+        applyLaunchArgs();
     }
 
-    public void show() {
-        frame.setVisible(true);
+    @Override
+    public void stop() {
+        marquee.stopScrolling();
+        client.close();
     }
 
-    public static void main(String[] args) {
-        SwingUtilities.invokeLater(() -> {
-            installDarkDefaults();
-            new WarRoomApp().show();
-        });
+    /**
+     * 中文字型偵測：JavaFX CSS font-family 只取第一個家族、缺字不 fallback，
+     * 故執行期偵測第一個存在的家族（Windows 微軟正黑體優先）。
+     */
+    private static String detectFontFamily() {
+        List<String> families = Font.getFamilies();
+        for (String candidate : new String[]{
+                "Microsoft JhengHei", "Noto Sans CJK TC", "PingFang TC"}) {
+            if (families.contains(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
-    private static void installDarkDefaults() {
-        UIManager.put("Panel.background", BG);
-        UIManager.put("Label.foreground", FG);
-        UIManager.put("Button.background", PANEL);
-        UIManager.put("Button.foreground", FG);
-        UIManager.put("ToggleButton.background", PANEL);
-        UIManager.put("ToggleButton.foreground", FG);
-        UIManager.put("CheckBox.background", BG);
-        UIManager.put("CheckBox.foreground", FG);
-        UIManager.put("RadioButton.background", BG);
-        UIManager.put("RadioButton.foreground", FG);
-        UIManager.put("TextField.background", PANEL_DARK);
-        UIManager.put("TextField.foreground", FG);
-        UIManager.put("TextField.caretForeground", FG);
-        UIManager.put("TextArea.background", PANEL_DARK);
-        UIManager.put("TextArea.foreground", FG);
-        UIManager.put("TextArea.caretForeground", FG);
-        UIManager.put("Table.background", PANEL_DARK);
-        UIManager.put("Table.foreground", FG);
-        UIManager.put("Table.gridColor", BORDER);
-        UIManager.put("TableHeader.background", PANEL);
-        UIManager.put("TableHeader.foreground", FG);
-        UIManager.put("ScrollPane.background", BG);
-        UIManager.put("Viewport.background", PANEL_DARK);
-        UIManager.put("Slider.background", BG);
-        UIManager.put("ProgressBar.background", PANEL_DARK);
-        UIManager.put("ProgressBar.foreground", ACCENT);
-        UIManager.put("OptionPane.background", PANEL);
-        UIManager.put("OptionPane.messageForeground", FG);
+    /** 啟動參數：--host/--port/--name 預填，--join 直接加入、只給 host 則連線看席次。 */
+    private void applyLaunchArgs() {
+        if (getParameters() == null) {
+            return; // 非 launch() 啟動（如嵌入式 harness）時無啟動參數
+        }
+        Map<String, String> named = getParameters().getNamed();
+        if (named.containsKey("host")) {
+            hostField.setText(named.get("host"));
+        }
+        if (named.containsKey("port")) {
+            portField.setText(named.get("port"));
+        }
+        if (named.containsKey("name")) {
+            nameField.setText(named.get("name"));
+        }
+        String join = named.get("join");
+        if (join != null) {
+            try {
+                connectThen(Integer.parseInt(join.trim()));
+            } catch (NumberFormatException e) {
+                setStatus("啟動參數 --join 須為公司 ID 或 -1：" + join, BAD);
+            }
+        } else if (named.containsKey("host")) {
+            connectThen(null);
+        }
     }
 
     // =====================================================================
     // 大廳
     // =====================================================================
 
-    private JPanel buildLobby() {
-        JPanel lobby = new JPanel(new BorderLayout(0, 10));
-        lobby.setBackground(BG);
-        lobby.setBorder(BorderFactory.createEmptyBorder(14, 16, 14, 16));
+    private Node buildLobby() {
+        BorderPane lobby = new BorderPane();
+        lobby.setPadding(new Insets(14, 16, 14, 16));
+        BorderPane.setMargin(lobby, Insets.EMPTY);
 
-        JPanel north = new JPanel(new BorderLayout(0, 8));
-        north.setBackground(BG);
-        JLabel title = new JLabel("造星操盤手  Idol Market Maker");
-        title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 24));
-        title.setForeground(FG);
-        JLabel subtitle = new JLabel("11 大娛樂勢力 · 12 回合資本戰 · 選擇一家公司開始操盤");
-        subtitle.setForeground(MUTED);
-        JPanel titleBox = new JPanel();
-        titleBox.setBackground(BG);
-        titleBox.setLayout(new BoxLayout(titleBox, BoxLayout.Y_AXIS));
-        titleBox.add(title);
-        titleBox.add(subtitle);
-        north.add(titleBox, BorderLayout.NORTH);
+        Label title = new Label("造星操盤手  Idol Market Maker");
+        title.getStyleClass().add("title-label");
+        Label subtitle = new Label("11 大娛樂勢力 · 12 回合資本戰 · 選擇一家公司開始操盤");
+        subtitle.getStyleClass().add("muted-label");
 
-        JPanel inputs = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-        inputs.setBackground(BG);
-        inputs.add(fieldLabel("伺服器 IP"));
-        styleField(hostField);
-        inputs.add(hostField);
-        inputs.add(fieldLabel("Port"));
-        styleField(portField);
-        inputs.add(portField);
-        inputs.add(fieldLabel("社長暱稱"));
-        styleField(nameField);
-        inputs.add(nameField);
-        styleButton(connectButton);
-        connectButton.setToolTipText("僅連線查看席次狀態，不加入遊戲");
-        connectButton.addActionListener(e -> connectThen(null));
-        inputs.add(connectButton);
-        north.add(inputs, BorderLayout.SOUTH);
-        lobby.add(north, BorderLayout.NORTH);
+        hostField.setPrefColumnCount(12);
+        portField.setPrefColumnCount(6);
+        nameField.setPrefColumnCount(12);
+        connectButton.setTooltip(new Tooltip("僅連線查看席次狀態，不加入遊戲"));
+        connectButton.setOnAction(e -> connectThen(null));
 
-        JPanel grid = new JPanel(new GridLayout(3, 4, 10, 10));
-        grid.setBackground(BG);
-        for (int i = 0; i < GameConfig.NUM_COMPANIES; i++) {
-            grid.add(buildCompanyCard(i));
+        FlowPane inputs = new FlowPane(8, 6,
+                fieldLabel("伺服器 IP"), hostField,
+                fieldLabel("Port"), portField,
+                fieldLabel("社長暱稱"), nameField,
+                connectButton);
+        inputs.setAlignment(Pos.CENTER_LEFT);
+
+        VBox north = new VBox(8, title, subtitle, inputs);
+        lobby.setTop(north);
+        BorderPane.setMargin(north, new Insets(0, 0, 10, 0));
+
+        GridPane grid = new GridPane();
+        grid.setHgap(10);
+        grid.setVgap(10);
+        for (int col = 0; col < 4; col++) {
+            ColumnConstraints cc = new ColumnConstraints();
+            cc.setPercentWidth(25);
+            grid.getColumnConstraints().add(cc);
         }
-        grid.add(buildRandomCard());
-        lobby.add(grid, BorderLayout.CENTER);
+        for (int row = 0; row < 3; row++) {
+            RowConstraints rc = new RowConstraints();
+            rc.setPercentHeight(100.0 / 3);
+            grid.getRowConstraints().add(rc);
+        }
+        for (int i = 0; i < GameConfig.NUM_COMPANIES; i++) {
+            Button card = buildCompanyCard(i);
+            grid.add(card, i % 4, i / 4);
+        }
+        randomCard = buildRandomCard();
+        grid.add(randomCard, 3, 2);
+        lobby.setCenter(grid);
 
-        JPanel south = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
-        south.setBackground(BG);
-        statusLight.setForeground(BAD);
-        statusLight.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
-        statusLabel.setForeground(MUTED);
-        south.add(statusLight);
-        south.add(statusLabel);
-        lobby.add(south, BorderLayout.SOUTH);
+        statusLight.setStyle("-fx-text-fill: " + BAD + "; -fx-font-size: 16px;"
+                + " -fx-font-weight: bold;");
+        statusLabel.getStyleClass().add("muted-label");
+        statusLabel.setWrapText(true);
+        HBox south = new HBox(8, statusLight, statusLabel);
+        south.setAlignment(Pos.CENTER_LEFT);
+        lobby.setBottom(south);
+        BorderPane.setMargin(south, new Insets(10, 0, 0, 0));
         return lobby;
     }
 
-    private JPanel buildCompanyCard(int companyId) {
-        JPanel card = new JPanel();
-        card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
-        card.setBackground(PANEL);
-        card.setBorder(cardBorder(BORDER));
-        card.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-
-        JLabel name = new JLabel(GameConfig.COMPANY_NAMES[companyId]);
-        name.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
-        name.setForeground(ChartPanel.colorFor(companyId));
-        JLabel style = new JLabel(COMPANY_STYLES[companyId]);
-        style.setForeground(MUTED);
-        style.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
-        JLabel passive = new JLabel("<html><body style='width:190px'>"
-                + passiveText(companyId) + "</body></html>");
-        passive.setForeground(FG);
-        passive.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
-        JLabel seat = new JLabel("○ 空位可選");
-        seat.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
-        seat.setForeground(GOOD);
+    private Button buildCompanyCard(int companyId) {
+        Label name = new Label(GameConfig.COMPANY_NAMES[companyId]);
+        name.getStyleClass().add("card-name");
+        name.setStyle("-fx-text-fill: " + PriceChartView.colorCss(companyId) + ";");
+        name.setWrapText(true);
+        Label style = new Label(COMPANY_STYLES[companyId]);
+        style.getStyleClass().add("card-style");
+        Label passive = new Label(passiveText(companyId));
+        passive.getStyleClass().add("card-passive");
+        passive.setWrapText(true);
+        Label seat = new Label("○ 空位可選");
+        seat.getStyleClass().add("card-seat");
+        seat.setWrapText(true);
         cardSeatLabels[companyId] = seat;
 
-        card.add(Box.createVerticalGlue());
-        card.add(name);
-        card.add(style);
-        card.add(passive);
-        card.add(seat);
-        card.add(Box.createVerticalGlue());
-        card.addMouseListener(new MouseAdapter() {
-            @Override
-            public void mouseClicked(MouseEvent e) {
-                onCardClicked(companyId);
-            }
-
-            @Override
-            public void mouseEntered(MouseEvent e) {
-                card.setBorder(cardBorder(ACCENT));
-            }
-
-            @Override
-            public void mouseExited(MouseEvent e) {
-                card.setBorder(cardBorder(BORDER));
-            }
-        });
+        VBox content = new VBox(4, name, style, passive, seat);
+        content.setAlignment(Pos.CENTER_LEFT);
+        Button card = new Button();
+        card.setGraphic(content);
+        card.getStyleClass().add("company-card");
+        card.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+        card.setOnAction(e -> onCardClicked(companyId));
         companyCards[companyId] = card;
         return card;
     }
 
-    private JPanel buildRandomCard() {
-        JPanel card = new JPanel();
-        card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
-        card.setBackground(PANEL);
-        card.setBorder(cardBorder(BORDER));
-        card.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        JLabel name = new JLabel("隨機分配空位");
-        name.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
-        name.setForeground(ACCENT);
-        JLabel hint = new JLabel("<html><body style='width:190px'>"
-                + "由伺服器隨機指派一個空位或 AI 託管席次，適合快速開局。</body></html>");
-        hint.setForeground(FG);
-        hint.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
-        JLabel seat = new JLabel("▷ 快速加入");
-        seat.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
-        seat.setForeground(ACCENT);
-        card.add(Box.createVerticalGlue());
-        card.add(name);
-        card.add(hint);
-        card.add(seat);
-        card.add(Box.createVerticalGlue());
-        card.addMouseListener(new MouseAdapter() {
-            @Override
-            public void mouseClicked(MouseEvent e) {
-                onCardClicked(-1);
-            }
-
-            @Override
-            public void mouseEntered(MouseEvent e) {
-                card.setBorder(cardBorder(ACCENT));
-            }
-
-            @Override
-            public void mouseExited(MouseEvent e) {
-                card.setBorder(cardBorder(BORDER));
-            }
-        });
+    private Button buildRandomCard() {
+        Label name = new Label("隨機分配空位");
+        name.getStyleClass().add("card-name");
+        name.setStyle("-fx-text-fill: " + ACCENT + ";");
+        Label hint = new Label("由伺服器隨機指派一個空位或 AI 託管席次，適合快速開局。");
+        hint.getStyleClass().add("card-passive");
+        hint.setWrapText(true);
+        Label seat = new Label("▷ 快速加入");
+        seat.getStyleClass().add("card-seat");
+        seat.setStyle("-fx-text-fill: " + ACCENT + ";");
+        VBox content = new VBox(4, name, hint, seat);
+        content.setAlignment(Pos.CENTER_LEFT);
+        Button card = new Button();
+        card.setGraphic(content);
+        card.getStyleClass().add("company-card");
+        card.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+        card.setOnAction(e -> onCardClicked(-1));
         return card;
-    }
-
-    private static Border cardBorder(Color color) {
-        return BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(color, 1),
-                BorderFactory.createEmptyBorder(10, 12, 10, 12));
     }
 
     /** 被動加成文字：依 GameConfig 係數產生，規格專屬效果（輿情／效用）另行標註。 */
@@ -434,386 +416,372 @@ public final class WarRoomApp implements NetworkClient.Listener {
         }
         // 規格 §3.2 中無法由上述係數表達的專屬效果
         switch (companyId) {
-        case 2 -> parts.add("負面輿情衝擊減半");
-        case 5 -> parts.add(String.format("正面輿情 %.2f×，%.0f%% 機率第二話題",
+            case 2 -> parts.add("負面輿情衝擊減半");
+            case 5 -> parts.add(String.format("正面輿情 %.2f×，%.0f%% 機率第二話題",
                     GameConfig.CJ_NEWS_MULT, GameConfig.CJ_SECOND_TOPIC_PROB * 100));
-        case 7 -> parts.add("世巡策略額外營收 +6%");
-        case 10 -> parts.add(String.format("路人粉額外效用 +%.2f", GameConfig.extraUtility(10, 1)));
-        default -> {
+            case 7 -> parts.add("世巡策略額外營收 +6%");
+            case 10 -> parts.add(String.format("路人粉額外效用 +%.2f",
+                    GameConfig.extraUtility(10, 1)));
+            default -> {
             }
         }
         return parts.isEmpty() ? "無專屬加成" : String.join(" · ", parts);
     }
 
     private void refreshLobbyCards() {
+        boolean busy = connecting || joining;
+        boolean anyJoinable = false;
         for (int i = 0; i < GameConfig.NUM_COMPANIES; i++) {
-            JLabel seat = cardSeatLabels[i];
-            JPanel card = companyCards[i];
+            Label seat = cardSeatLabels[i];
+            Button card = companyCards[i];
             if (seat == null || card == null) {
                 continue;
             }
             switch (seatType[i]) {
-            case 1 -> {
+                case 1 -> {
                     String who = playerNames[i] == null || playerNames[i].isEmpty()
                             ? "真人" : playerNames[i];
                     seat.setText("● 真人操盤中：" + who);
-                    seat.setForeground(BAD);
-                    card.setBackground(PANEL_DARK);
+                    seat.setStyle("-fx-text-fill: " + BAD + ";");
+                    card.setDisable(true);
                 }
-            case 2 -> {
+                case 2 -> {
                     seat.setText("◐ AI 託管中，可搶位");
-                    seat.setForeground(WARN);
-                    card.setBackground(PANEL);
+                    seat.setStyle("-fx-text-fill: " + WARN + ";");
+                    card.setDisable(busy);
+                    anyJoinable = true;
                 }
-            default -> {
+                default -> {
                     seat.setText("○ 空位可選");
-                    seat.setForeground(GOOD);
-                    card.setBackground(PANEL);
+                    seat.setStyle("-fx-text-fill: " + GOOD + ";");
+                    card.setDisable(busy);
+                    anyJoinable = true;
                 }
             }
         }
+        if (randomCard != null) {
+            // 已知 11 席全被真人佔用時停用隨機卡，避免送出必失敗的 JOIN。
+            randomCard.setDisable(busy || (client.isConnected() && !anyJoinable));
+        }
+        connectButton.setDisable(busy);
     }
 
-    private void setStatus(String text, Color color) {
+    private void setStatus(String text, String colorCss) {
         statusLabel.setText(text);
-        statusLabel.setForeground(color);
-        statusLight.setForeground(color);
+        statusLabel.setStyle("-fx-text-fill: " + colorCss + ";");
+        statusLight.setStyle("-fx-text-fill: " + colorCss + "; -fx-font-size: 16px;"
+                + " -fx-font-weight: bold;");
     }
 
     // =====================================================================
     // 戰情室
     // =====================================================================
 
-    private JPanel buildWarRoom() {
-        JPanel war = new JPanel(new BorderLayout(8, 8));
-        war.setBackground(BG);
-        war.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
-        war.add(buildWarNorth(), BorderLayout.NORTH);
-        war.add(buildWarCenter(), BorderLayout.CENTER);
-        war.add(buildWarEast(), BorderLayout.EAST);
-        war.add(buildWarWest(), BorderLayout.WEST);
-        war.add(buildWarSouth(), BorderLayout.SOUTH);
+    private Node buildWarRoom() {
+        BorderPane war = new BorderPane();
+        war.setPadding(new Insets(10, 12, 10, 12));
+        Node north = buildWarNorth();
+        Node center = buildWarCenter();
+        Node east = buildWarEast();
+        Node west = buildWarWest();
+        Node south = buildWarSouth();
+        war.setTop(north);
+        war.setCenter(center);
+        war.setRight(east);
+        war.setLeft(west);
+        war.setBottom(south);
+        BorderPane.setMargin(north, new Insets(0, 0, 8, 0));
+        BorderPane.setMargin(east, new Insets(0, 0, 0, 8));
+        BorderPane.setMargin(west, new Insets(0, 8, 0, 0));
+        BorderPane.setMargin(south, new Insets(8, 0, 0, 0));
         return war;
     }
 
-    private JPanel buildWarNorth() {
-        JPanel north = new JPanel(new BorderLayout(0, 4));
-        north.setBackground(BG);
+    private Node buildWarNorth() {
+        roundLabel.setStyle("-fx-font-size: 18px; -fx-font-weight: bold;");
+        countdownBar.setPrefWidth(190);
+        countdownBar.setPrefHeight(16);
+        countdownLabel.getStyleClass().add("muted-label");
+        countdownLabel.setPrefWidth(150);
+        modeButton.setOnAction(e -> onModeButtonClicked());
+        modeLabel.getStyleClass().add("muted-label");
+        computeLabel.getStyleClass().add("muted-label");
+        fanLabel.getStyleClass().add("muted-label");
 
-        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 2));
-        row.setBackground(BG);
-        roundLabel.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 18));
-        roundLabel.setForeground(FG);
-        row.add(roundLabel);
-
-        countdownBar.setPreferredSize(new Dimension(190, 16));
-        countdownBar.setValue(0);
-        countdownBar.setBackground(PANEL_DARK);
-        countdownBar.setForeground(ACCENT);
-        countdownBar.setBorder(BorderFactory.createLineBorder(BORDER));
-        row.add(countdownBar);
-        countdownLabel.setForeground(MUTED);
-        countdownLabel.setPreferredSize(new Dimension(150, 20));
-        row.add(countdownLabel);
-
-        styleButton(modeButton);
-        modeButton.addActionListener(e -> onModeButtonClicked());
-        row.add(modeButton);
-        modeLabel.setForeground(MUTED);
-        row.add(modeLabel);
-
-        computeLabel.setForeground(MUTED);
-        row.add(computeLabel);
-        fanLabel.setForeground(MUTED);
-        row.add(fanLabel);
-        north.add(row, BorderLayout.NORTH);
-        north.add(marquee, BorderLayout.SOUTH);
+        // FlowPane 換行而非截斷：視窗縮到最小寬時狀態列仍完整可見。
+        FlowPane row = new FlowPane(12, 4, roundLabel, countdownBar, countdownLabel,
+                modeButton, modeLabel, computeLabel, fanLabel);
+        row.setAlignment(Pos.CENTER_LEFT);
+        VBox north = new VBox(4, row, marquee);
         updateModeControl();
         return north;
     }
 
-    private JPanel buildWarCenter() {
-        JPanel center = new JPanel(new BorderLayout(0, 4));
-        center.setBackground(BG);
-        JPanel bar = new JPanel(new BorderLayout());
-        bar.setBackground(BG);
-        ownCompanyLabel.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
-        bar.add(ownCompanyLabel, BorderLayout.WEST);
-        top5Check.setBackground(BG);
-        top5Check.setForeground(FG);
-        top5Check.addActionListener(e -> refreshChart());
-        bar.add(top5Check, BorderLayout.EAST);
-        center.add(bar, BorderLayout.NORTH);
-        chart.setBorder(BorderFactory.createLineBorder(BORDER));
-        center.add(chart, BorderLayout.CENTER);
+    private Node buildWarCenter() {
+        ownCompanyLabel.setStyle("-fx-font-size: 15px; -fx-font-weight: bold;");
+        top5Check.setOnAction(e -> refreshChart());
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox bar = new HBox(8, ownCompanyLabel, spacer, top5Check);
+        bar.setAlignment(Pos.CENTER_LEFT);
+        chart.setStyle("-fx-border-color: #333845; -fx-border-width: 1;");
+        VBox center = new VBox(4, bar, chart);
+        VBox.setVgrow(chart, Priority.ALWAYS);
         return center;
     }
 
-    private JPanel buildWarEast() {
-        JPanel east = new JPanel(new BorderLayout());
-        east.setBackground(BG);
-        east.setPreferredSize(new Dimension(470, 0));
-        east.setBorder(titled("財報排行榜（依股價排序）"));
+    private Node buildWarEast() {
+        table.setPlaceholder(new Label("尚無財報資料"));
+        TableColumn<LeaderRow, String> rankCol = textColumn("名次", 38,
+                r -> "#" + r.rank());
+        TableColumn<LeaderRow, String> companyCol = textColumn("公司", 126,
+                LeaderRow::company);
+        companyCol.getStyleClass().add("left-column");
+        TableColumn<LeaderRow, String> operatorCol = textColumn("操盤者", 82,
+                LeaderRow::operator);
+        TableColumn<LeaderRow, String> priceCol = textColumn("股價", 60,
+                LeaderRow::price);
+        TableColumn<LeaderRow, String> changeCol = textColumn("漲跌幅", 66,
+                LeaderRow::change);
+        TableColumn<LeaderRow, String> cashCol = textColumn("現金 (M)", 66,
+                LeaderRow::cash);
+        // 漲跌紅綠（台股慣例：紅漲綠跌）
+        changeCol.setCellFactory(col -> new TableCell<>() {
+            @Override
+            protected void updateItem(String value, boolean empty) {
+                super.updateItem(value, empty);
+                getStyleClass().removeAll("up-cell", "down-cell", "flat-cell");
+                if (empty || value == null) {
+                    setText(null);
+                    return;
+                }
+                setText(value);
+                LeaderRow row = getTableRow() == null ? null : getTableRow().getItem();
+                double pct = row == null ? 0.0 : row.changePct();
+                getStyleClass().add(pct > 0 ? "up-cell" : pct < 0 ? "down-cell" : "flat-cell");
+            }
+        });
+        companyCol.setCellFactory(col -> leftCell());
+        operatorCol.setCellFactory(col -> leftCell());
+        table.getColumns().addAll(
+                List.of(rankCol, companyCol, operatorCol, priceCol, changeCol, cashCol));
+        // 欄寬依比例填滿表格寬度，不出現水平捲軸截斷現金欄。
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
+        // 名次已依股價排序，停用表頭重排以免名次與列序不一致。
+        table.getColumns().forEach(c -> c.setSortable(false));
+        table.setRowFactory(tv -> new TableRow<>() {
+            @Override
+            protected void updateItem(LeaderRow row, boolean empty) {
+                super.updateItem(row, empty);
+                getStyleClass().remove("own-row");
+                if (!empty && row != null && row.companyId() == assignedId) {
+                    getStyleClass().add("own-row");
+                    setStyle("-fx-font-weight: bold;");
+                } else {
+                    setStyle("");
+                }
+            }
+        });
 
-        table.setBackground(PANEL_DARK);
-        table.setForeground(FG);
-        table.setGridColor(BORDER);
-        table.getTableHeader().setBackground(PANEL);
-        table.getTableHeader().setForeground(FG);
-        table.setRowHeight(24);
-        table.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
-        table.setShowGrid(true);
-        table.getTableHeader().setReorderingAllowed(false);
-        table.setDefaultRenderer(Object.class, new LeaderboardRenderer());
-        int[] widths = {40, 142, 92, 66, 72, 70};
-        for (int i = 0; i < widths.length; i++) {
-            table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
-        }
-        JScrollPane scroll = new JScrollPane(table);
-        scroll.getViewport().setBackground(PANEL_DARK);
-        scroll.setBorder(BorderFactory.createLineBorder(BORDER));
-        east.add(scroll, BorderLayout.CENTER);
+        Label header = panelHeader("財報排行榜（依股價排序）");
+        VBox east = new VBox(6, header, table);
+        east.getStyleClass().add("panel-box");
+        east.setPrefWidth(462);
+        VBox.setVgrow(table, Priority.ALWAYS);
         return east;
     }
 
-    /** 排行榜渲染：漲跌紅綠（台股慣例）、自身公司列高亮。 */
-    private final class LeaderboardRenderer extends DefaultTableCellRenderer {
-        private static final long serialVersionUID = 1L;
-        @Override
-        public Component getTableCellRendererComponent(JTable t, Object value,
-                boolean selected, boolean focus,
-                int row, int column) {
-            Component c = super.getTableCellRendererComponent(
-                    t, value, selected, focus, row, column);
-            boolean ownRow = row >= 0 && row < tableOrder.length
-                    && tableOrder[row] == assignedId;
-            c.setBackground(ownRow ? new Color(0x2A, 0x2F, 0x3A) : PANEL_DARK);
-            c.setForeground(FG);
-            setFont(new Font(Font.SANS_SERIF,
-                    ownRow ? Font.BOLD : Font.PLAIN, 13));
-            setHorizontalAlignment(column == 1 || column == 2
-                    ? SwingConstants.LEFT : SwingConstants.CENTER);
-            if (column == 4 && value != null) {
-                String text = value.toString();
-                if (text.startsWith("+")) {
-                    c.setForeground(UP);
-                } else if (text.startsWith("-")) {
-                    c.setForeground(DOWN);
-                } else {
-                    c.setForeground(MUTED);
+    private static TableCell<LeaderRow, String> leftCell() {
+        return new TableCell<>() {
+            @Override
+            protected void updateItem(String value, boolean empty) {
+                super.updateItem(value, empty);
+                if (!getStyleClass().contains("left-cell")) {
+                    getStyleClass().add("left-cell");
                 }
+                setText(empty ? null : value);
             }
-            return c;
-        }
+        };
     }
 
-    private JPanel buildWarWest() {
-        JPanel west = new JPanel(new BorderLayout(0, 6));
-        west.setBackground(BG);
-        west.setPreferredSize(new Dimension(270, 0));
-        west.setBorder(titled("社長聊天室"));
+    private static TableColumn<LeaderRow, String> textColumn(
+            String title, double width,
+            java.util.function.Function<LeaderRow, String> extractor) {
+        TableColumn<LeaderRow, String> col = new TableColumn<>(title);
+        col.setPrefWidth(width);
+        col.setCellValueFactory(cell ->
+                new javafx.beans.property.SimpleStringProperty(
+                        extractor.apply(cell.getValue())));
+        return col;
+    }
 
-        chatArea.setBackground(PANEL_DARK);
-        chatArea.setForeground(FG);
-        chatArea.setCaretColor(FG);
+    private Node buildWarWest() {
         chatArea.setEditable(false);
-        chatArea.setLineWrap(true);
-        chatArea.setWrapStyleWord(true);
-        chatArea.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
-        JScrollPane scroll = new JScrollPane(chatArea);
-        scroll.getViewport().setBackground(PANEL_DARK);
-        scroll.setBorder(BorderFactory.createLineBorder(BORDER));
-        west.add(scroll, BorderLayout.CENTER);
+        chatArea.setWrapText(true);
+        chatField.setPromptText("輸入訊息，Enter 送出");
+        chatField.setOnAction(e -> sendChatFromInput());
+        Button send = new Button("送出");
+        send.setOnAction(e -> sendChatFromInput());
+        HBox inputRow = new HBox(6, chatField, send);
+        HBox.setHgrow(chatField, Priority.ALWAYS);
 
-        JPanel inputRow = new JPanel(new BorderLayout(6, 0));
-        inputRow.setBackground(BG);
-        styleField(chatField);
-        chatField.addActionListener(e -> sendChatFromInput());
-        inputRow.add(chatField, BorderLayout.CENTER);
-        JButton send = new JButton("送出");
-        styleButton(send);
-        send.addActionListener(e -> sendChatFromInput());
-        inputRow.add(send, BorderLayout.EAST);
-        west.add(inputRow, BorderLayout.SOUTH);
+        Label header = panelHeader("社長聊天室");
+        VBox west = new VBox(6, header, chatArea, inputRow);
+        west.getStyleClass().add("panel-box");
+        west.setPrefWidth(250);
+        VBox.setVgrow(chatArea, Priority.ALWAYS);
         return west;
     }
 
-    private JPanel buildWarSouth() {
-        JPanel south = new JPanel(new GridBagLayout());
-        south.setBackground(BG);
-        south.setBorder(titled("回歸策略操作台（變更後 200ms 自動送出）"));
+    private Node buildWarSouth() {
+        configureSlider(budgetSlider);
+        configureSlider(qualitySlider);
+        budgetSlider.valueProperty().addListener((obs, o, n) -> onDecisionUiChanged());
+        qualitySlider.valueProperty().addListener((obs, o, n) -> onDecisionUiChanged());
+        budgetValueLabel.setPrefWidth(80);
+        qualityValueLabel.setPrefWidth(80);
 
-        budgetSlider.setBackground(BG);
-        budgetSlider.addChangeListener(e -> onDecisionUiChanged());
-        qualitySlider.setBackground(BG);
-        qualitySlider.addChangeListener(e -> onDecisionUiChanged());
-        budgetValueLabel.setForeground(FG);
-        budgetValueLabel.setPreferredSize(new Dimension(80, 20));
-        qualityValueLabel.setForeground(FG);
-        qualityValueLabel.setPreferredSize(new Dimension(80, 20));
-
-        JPanel strategies = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
-        strategies.setBackground(BG);
-        ButtonGroup group = new ButtonGroup();
+        ToggleGroup group = new ToggleGroup();
+        FlowPane strategies = new FlowPane(10, 4);
         for (int i = 0; i < strategyButtons.length; i++) {
-            JRadioButton rb = new JRadioButton(String.format("%s（品質費 %.2fx）",
+            RadioButton rb = new RadioButton(String.format("%s（品質費 %.2fx）",
                     GameConfig.STRATEGY_NAMES[i], GameConfig.STRAT_COST_MULT[i]));
-            rb.setBackground(BG);
-            rb.setForeground(FG);
-            rb.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
-            rb.addActionListener(e -> onDecisionUiChanged());
+            rb.setToggleGroup(group);
+            rb.setStyle("-fx-font-size: 12px;");
+            rb.setOnAction(e -> onDecisionUiChanged());
             strategyButtons[i] = rb;
-            group.add(rb);
-            strategies.add(rb);
+            strategies.getChildren().add(rb);
         }
         strategyButtons[0].setSelected(true);
 
-        ecoCheck.setBackground(BG);
-        ecoCheck.setForeground(WARN);
-        ecoCheck.addActionListener(e -> {
+        ecoCheck.getStyleClass().add("eco-check");
+        ecoCheck.setOnAction(e -> {
             updateDecisionControlsEnabled();
             onDecisionUiChanged();
         });
 
-        costLabel.setForeground(FG);
-        ackLabel.setForeground(MUTED);
-        ackLabel.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
-        transientLabel.setForeground(WARN);
-        transientLabel.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
-        styleButton(submitButton);
-        submitButton.setBackground(new Color(0x1D, 0x4E, 0x63));
-        submitButton.addActionListener(e -> {
+        ackLabel.getStyleClass().add("muted-label");
+        ackLabel.setStyle("-fx-font-size: 12px;");
+        transientLabel.setStyle("-fx-text-fill: " + WARN + "; -fx-font-size: 12px;");
+        submitButton.getStyleClass().add("submit-button");
+        submitButton.setOnAction(e -> {
             debounceTimer.stop();
             submitDecision();
         });
 
-        GridBagConstraints gc = new GridBagConstraints();
-        gc.insets = new Insets(3, 6, 3, 6);
-        gc.anchor = GridBagConstraints.WEST;
+        GridPane grid = new GridPane();
+        grid.setHgap(6);
+        grid.setVgap(4);
+        ColumnConstraints labelCol = new ColumnConstraints();
+        ColumnConstraints mainCol = new ColumnConstraints();
+        mainCol.setHgrow(Priority.ALWAYS);
+        ColumnConstraints valueCol = new ColumnConstraints();
+        grid.getColumnConstraints().addAll(labelCol, mainCol, valueCol);
 
-        gc.gridx = 0;
-        gc.gridy = 0;
-        south.add(fieldLabel("宣傳預算"), gc);
-        gc.gridx = 1;
-        gc.weightx = 1.0;
-        gc.fill = GridBagConstraints.HORIZONTAL;
-        south.add(budgetSlider, gc);
-        gc.gridx = 2;
-        gc.weightx = 0;
-        gc.fill = GridBagConstraints.NONE;
-        south.add(budgetValueLabel, gc);
+        grid.add(fieldLabel("宣傳預算"), 0, 0);
+        grid.add(budgetSlider, 1, 0);
+        grid.add(budgetValueLabel, 2, 0);
+        grid.add(fieldLabel("製作水準"), 0, 1);
+        grid.add(qualitySlider, 1, 1);
+        grid.add(qualityValueLabel, 2, 1);
+        grid.add(fieldLabel("回歸策略"), 0, 2);
+        grid.add(strategies, 1, 2);
+        grid.add(ecoCheck, 2, 2);
 
-        gc.gridx = 0;
-        gc.gridy = 1;
-        south.add(fieldLabel("製作水準"), gc);
-        gc.gridx = 1;
-        gc.weightx = 1.0;
-        gc.fill = GridBagConstraints.HORIZONTAL;
-        south.add(qualitySlider, gc);
-        gc.gridx = 2;
-        gc.weightx = 0;
-        gc.fill = GridBagConstraints.NONE;
-        south.add(qualityValueLabel, gc);
+        FlowPane statusRow = new FlowPane(14, 2, costLabel, ackLabel, transientLabel);
+        statusRow.setAlignment(Pos.CENTER_LEFT);
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox bottomRow = new HBox(8, statusRow, spacer, submitButton);
+        bottomRow.setAlignment(Pos.CENTER_LEFT);
 
-        gc.gridx = 0;
-        gc.gridy = 2;
-        south.add(fieldLabel("回歸策略"), gc);
-        gc.gridx = 1;
-        south.add(strategies, gc);
-        gc.gridx = 2;
-        south.add(ecoCheck, gc);
-
-        gc.gridx = 0;
-        gc.gridy = 3;
-        gc.gridwidth = 2;
-        JPanel statusRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 14, 0));
-        statusRow.setBackground(BG);
-        statusRow.add(costLabel);
-        statusRow.add(ackLabel);
-        statusRow.add(transientLabel);
-        south.add(statusRow, gc);
-        gc.gridx = 2;
-        gc.gridwidth = 1;
-        gc.anchor = GridBagConstraints.EAST;
-        south.add(submitButton, gc);
+        Label header = panelHeader("回歸策略操作台（變更後 200ms 自動送出）");
+        VBox south = new VBox(4, header, grid, bottomRow);
+        south.getStyleClass().add("panel-box");
         return south;
     }
 
-    /** 新聞跑馬燈：Timer 捲動 headline（規格 §6 北區）。 */
-    private static final class MarqueePanel extends JPanel {
-        private static final long serialVersionUID = 1L;
-        private String text = "等待市場快訊…";
-        private int offset;
-        private int textWidth;
-
-        MarqueePanel() {
-            setBackground(PANEL_DARK);
-            setBorder(BorderFactory.createLineBorder(BORDER));
-            setPreferredSize(new Dimension(0, 28));
-            Timer timer = new Timer(30, e -> {
-                offset -= 2;
-                if (offset < -textWidth) {
-                    offset = getWidth();
-                }
-                repaint();
-            });
-            timer.start();
-        }
-
-        void setHeadline(String headline) {
-            text = headline;
-            offset = getWidth();
-            repaint();
-        }
-
-        @Override
-        protected void paintComponent(Graphics g) {
-            super.paintComponent(g);
-            g.setColor(PANEL_DARK);
-            g.fillRect(0, 0, getWidth(), getHeight());
-            g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
-            textWidth = g.getFontMetrics().stringWidth(text);
-            g.setColor(WARN);
-            int y = (getHeight() + g.getFontMetrics().getAscent()
-                    - g.getFontMetrics().getDescent()) / 2;
-            g.drawString(text, offset, y);
-        }
+    private static void configureSlider(Slider slider) {
+        slider.setMajorTickUnit(1);
+        slider.setMinorTickCount(0);
+        slider.setSnapToTicks(true);
+        slider.setBlockIncrement(10);
     }
 
-    // ---- 元件樣式輔助 ----
-
-    private static JLabel fieldLabel(String text) {
-        JLabel label = new JLabel(text);
-        label.setForeground(MUTED);
+    private static Label fieldLabel(String text) {
+        Label label = new Label(text);
+        label.getStyleClass().add("muted-label");
         return label;
     }
 
-    private static void styleField(JTextField field) {
-        field.setBackground(PANEL_DARK);
-        field.setForeground(FG);
-        field.setCaretColor(FG);
-        field.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(4, 6, 4, 6)));
+    private static Label panelHeader(String text) {
+        Label label = new Label(text);
+        label.getStyleClass().add("panel-header");
+        return label;
     }
 
-    private static void styleButton(JButton button) {
-        button.setBackground(PANEL);
-        button.setForeground(FG);
-        button.setFocusPainted(false);
-        button.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(5, 12, 5, 12)));
-    }
+    /** 新聞跑馬燈：AnimationTimer 捲動 headline，僅在戰情室可見時運轉。 */
+    private static final class MarqueePane extends Pane {
+        private final Label label = new Label("等待市場快訊…");
+        private final AnimationTimer timer;
+        private double offset;
+        private double textWidth;
+        private long lastNanos;
 
-    private static Border titled(String title) {
-        return BorderFactory.createCompoundBorder(
-                BorderFactory.createTitledBorder(
-                BorderFactory.createLineBorder(BORDER), title,
-                javax.swing.border.TitledBorder.LEFT,
-                javax.swing.border.TitledBorder.TOP,
-                new Font(Font.SANS_SERIF, Font.BOLD, 12), MUTED),
-                BorderFactory.createEmptyBorder(4, 6, 6, 6));
+        MarqueePane() {
+            getStyleClass().add("marquee");
+            setPrefHeight(28);
+            setMinHeight(28);
+            label.getStyleClass().add("marquee-label");
+            getChildren().add(label);
+            Rectangle clip = new Rectangle();
+            clip.widthProperty().bind(widthProperty());
+            clip.heightProperty().bind(heightProperty());
+            setClip(clip);
+            timer = new AnimationTimer() {
+                @Override
+                public void handle(long now) {
+                    if (lastNanos == 0) {
+                        lastNanos = now;
+                        return;
+                    }
+                    double seconds = (now - lastNanos) / 1_000_000_000.0;
+                    lastNanos = now;
+                    offset -= 70 * seconds; // 約 70px/秒
+                    if (offset < -textWidth) {
+                        offset = getWidth();
+                    }
+                    label.setLayoutX(offset);
+                }
+            };
+        }
+
+        void setHeadline(String headline) {
+            label.setText(headline);
+            Text measure = new Text(headline);
+            measure.setFont(Font.font(label.getFont().getFamily(),
+                    javafx.scene.text.FontWeight.BOLD, 13));
+            textWidth = measure.getLayoutBounds().getWidth();
+            offset = getWidth();
+            label.setLayoutX(offset);
+            label.setLayoutY(5);
+        }
+
+        void startScrolling() {
+            lastNanos = 0;
+            timer.start();
+        }
+
+        void stopScrolling() {
+            timer.stop();
+        }
+
+        @Override
+        protected void layoutChildren() {
+            // Pane 不自動 resize 子節點，須手動給 label 尺寸否則文字不顯示。
+            label.resize(label.prefWidth(-1), label.prefHeight(-1));
+            label.setLayoutY(Math.max(0, (getHeight() - label.getHeight()) / 2));
+        }
     }
 
     // =====================================================================
@@ -833,71 +801,83 @@ public final class WarRoomApp implements NetworkClient.Listener {
     }
 
     /**
-     * 連線（若尚未連線）後 optionally 送 JOIN。
+     * 連線（若尚未連線，或位址已變更）後 optionally 送 JOIN。
      * joinCompanyId 為 null 表示僅連線查看席次；-1 表示隨機分配。
-     * connect 為阻塞呼叫，放在背景執行緒，結果回 EDT 處理。
+     * connect 為阻塞呼叫，放在背景執行緒，結果回 FX 執行緒處理。
      */
     private void connectThen(Integer joinCompanyId) {
         if (connecting || joining) {
             return;
         }
-        String host = hostField.getText().trim();
+        String host = hostField.getText() == null ? "" : hostField.getText().trim();
         String name = sanitizeName(nameField.getText());
         int port;
         try {
-            port = Integer.parseInt(portField.getText().trim());
+            port = Integer.parseInt(
+                    portField.getText() == null ? "" : portField.getText().trim());
         } catch (NumberFormatException e) {
             port = -1;
         }
         if (host.isEmpty() || port < 1 || port > 65535 || name.isEmpty()) {
-            JOptionPane.showMessageDialog(frame,
-                    "請確認伺服器 IP、Port（1–65535）與社長暱稱皆已正確填寫。",
-                    "輸入不完整", JOptionPane.WARNING_MESSAGE);
+            showAlert(Alert.AlertType.WARNING, "輸入不完整",
+                    "請確認伺服器 IP、Port（1–65535）與社長暱稱皆已正確填寫。");
             return;
         }
         myName = name;
+        if (!name.equals(nameField.getText())) {
+            nameField.setText(name);
+        }
 
         if (client.isConnected()) {
-            if (joinCompanyId!= null) {
-                doJoin(joinCompanyId);
-            } else {
-                setStatus("已連線，請點選公司卡片加入", GOOD);
+            if (host.equals(connectedHost) && port == connectedPort) {
+                if (joinCompanyId != null) {
+                    doJoin(joinCompanyId);
+                } else {
+                    setStatus("已連線，請點選公司卡片加入", GOOD);
+                }
+                return;
             }
-            return;
+            // 位址已變更：舊連線的席次狀態不再可信，斷開重連新位址，
+            // 避免改了 IP 卻默默加入舊伺服器。
+            client.close();
+            connectedHost = null;
+            connectedPort = -1;
+            clearSeatState();
+            refreshLobbyCards();
         }
 
         connecting = true;
-        connectButton.setEnabled(false);
+        refreshLobbyCards();
         setStatus("連線中：" + host + ":" + port + " …", WARN);
-        final String connectHost = host;
         final int connectPort = port;
         Thread thread = new Thread(() -> {
             try {
-                client.connect(connectHost, connectPort);
-                SwingUtilities.invokeLater(() -> {
+                client.connect(host, connectPort);
+                Platform.runLater(() -> {
                     connecting = false;
-                    connectButton.setEnabled(true);
                     if (!client.isConnected()) {
                         joining = false;
+                        refreshLobbyCards();
                         setStatus("連線已中斷，請重新連線", BAD);
                         return;
                     }
-                    setStatus("已連線：" + connectHost + ":" + connectPort, GOOD);
-                    if (joinCompanyId!= null) {
+                    connectedHost = host;
+                    connectedPort = connectPort;
+                    refreshLobbyCards();
+                    if (joinCompanyId != null) {
                         doJoin(joinCompanyId);
                     } else {
                         setStatus("已連線，請點選公司卡片加入", GOOD);
                     }
                 });
             } catch (IOException e) {
-                SwingUtilities.invokeLater(() -> {
+                Platform.runLater(() -> {
                     connecting = false;
                     joining = false;
-                    connectButton.setEnabled(true);
+                    refreshLobbyCards();
                     setStatus("連線失敗：" + e.getMessage(), BAD);
-                    JOptionPane.showMessageDialog(frame,
-                            "無法連線至 " + connectHost + ":" + connectPort + "\n" + e.getMessage(),
-                            "連線失敗", JOptionPane.ERROR_MESSAGE);
+                    showAlert(Alert.AlertType.ERROR, "連線失敗",
+                            "無法連線至 " + host + ":" + connectPort + "\n" + e.getMessage());
                 });
             }
         }, "client-connect");
@@ -907,50 +887,106 @@ public final class WarRoomApp implements NetworkClient.Listener {
 
     private void doJoin(int companyId) {
         joining = true;
-        setStatus(companyId < 0? "隨機分配席次中…": "加入 " + companyName(companyId) + " 中…", WARN);
-        client.join(companyId, myName);
+        refreshLobbyCards();
+        setStatus(companyId < 0 ? "隨機分配席次中…"
+                : "加入 " + companyName(companyId) + " 中…", WARN);
+        if (!client.join(companyId, myName)) {
+            joining = false;
+            refreshLobbyCards();
+            setStatus("加入送出失敗，連線可能已中斷，請重新連線", BAD);
+        }
     }
 
-    /** 暱稱清理：去控制字元、截斷至 20 字（modified UTF-8 &le; 64B 的安全範圍）。 */
+    /**
+     * 暱稱清理：去控制字元、截斷至 20 個 code point 且 modified UTF-8
+     * &le; 64B（規格上限），不切斷 surrogate pair。
+     */
     private static String sanitizeName(String raw) {
         if (raw == null) {
             return "";
         }
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < raw.length() && sb.length() < 20; i++) {
-            char c = raw.charAt(i);
-            if (c > 0x1F && c!= 0x7F) {
-                sb.append(c);
+        int codePoints = 0;
+        int bytes = 0;
+        for (int i = 0; i < raw.length() && codePoints < 20;) {
+            int cp = raw.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp <= 0x1F || cp == 0x7F) {
+                continue;
             }
+            int cpBytes = modifiedUtf8Bytes(cp);
+            if (bytes + cpBytes > 64) {
+                break;
+            }
+            sb.appendCodePoint(cp);
+            codePoints++;
+            bytes += cpBytes;
         }
         return sb.toString().trim();
     }
 
-    private void backToLobby(String status, Color color) {
+    /** modified UTF-8 位元組數（與 DataOutput.writeUTF 一致：surrogate 各 3B）。 */
+    private static int modifiedUtf8Bytes(int codePoint) {
+        if (codePoint >= 0x01 && codePoint <= 0x7F) {
+            return 1;
+        }
+        if (codePoint <= 0x7FF) {
+            return 2;
+        }
+        return codePoint <= 0xFFFF ? 3 : 6;
+    }
+
+    private static int modifiedUtf8Length(String text) {
+        int bytes = 0;
+        for (int i = 0; i < text.length();) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            bytes += modifiedUtf8Bytes(cp);
+        }
+        return bytes;
+    }
+
+    private void clearSeatState() {
+        Arrays.fill(seatType, (byte) 0);
+        Arrays.fill(playerNames, "");
+        hostId = -1;
+    }
+
+    private void backToLobby(String status, String colorCss) {
         inWarRoom = false;
         assignedId = -1;
         isHost = false;
         joining = false;
         connecting = false;
-        connectButton.setEnabled(true);
+        gameOver = false;
+        pendingAck = null;
+        decisionDirty = false;
+        ackTimeoutTimer.stop();
         countdownTimer.stop();
         debounceTimer.stop();
         retryTimer.stop();
-        cards.show(root, CARD_LOBBY);
-        setStatus(status, color);
+        marquee.stopScrolling();
+        if (!client.isConnected()) {
+            connectedHost = null;
+            connectedPort = -1;
+            clearSeatState();
+        }
+        warPane.setVisible(false);
+        lobbyPane.setVisible(true);
+        setStatus(status, colorCss);
         refreshLobbyCards();
     }
 
     // =====================================================================
-    // 決策送出（debounce + 本地限頻）
+    // 決策送出（debounce + 本地限頻 + 一筆在途 ACK）
     // =====================================================================
 
     private double currentBudget() {
-        return budgetSlider.getValue() / 10.0;
+        return Math.round(budgetSlider.getValue()) / 10.0;
     }
 
     private double currentQuality() {
-        return qualitySlider.getValue() / 10.0;
+        return Math.round(qualitySlider.getValue()) / 10.0;
     }
 
     private int selectedStrategy() {
@@ -969,34 +1005,59 @@ public final class WarRoomApp implements NetworkClient.Listener {
         refreshDecisionLabels();
         refreshCostLabel();
         ackLabel.setText("");
-        if (assignedId >= 0 && inWarRoom) {
-            debounceTimer.restart();
+        if (assignedId >= 0 && inWarRoom && !gameOver) {
+            debounceTimer.playFromStart();
         }
     }
 
-    /** 立即送出目前決策；受本地限頻擋下時排程重試（值以重試當下 UI 為準）。 */
+    /**
+     * 立即送出目前決策。已有未確認決策在途時只標記 dirty，
+     * 待 ACK（或逾時重同步）後送出最新值，確保 ACK 對照不錯位；
+     * 受本地限頻擋下時排程重試（值以重試當下 UI 為準）。
+     */
     private void submitDecision() {
-        if (assignedId < 0 ||!inWarRoom) {
+        if (assignedId < 0 || !inWarRoom || gameOver) {
             return;
         }
         if (!client.isConnected()) {
             showTransient("尚未連線，決策未送出");
             return;
         }
+        if (pendingAck != null) {
+            decisionDirty = true;
+            return;
+        }
         if (!acquireDecisionPermit()) {
-            retryTimer.restart();
+            retryTimer.playFromStart();
             return;
         }
         boolean eco = ecoCheck.isSelected();
-        float budget = eco? 0.0f: (float) currentBudget();
-        float quality = eco? 0.0f: (float) currentQuality();
-        sentQueue.addLast(new SentDecision(budget, quality, eco));
-        while (sentQueue.size() > 32) {
-            sentQueue.pollFirst();
+        float budget = eco ? 0.0f : (float) currentBudget();
+        float quality = eco ? 0.0f : (float) currentQuality();
+        if (!client.sendDecision(assignedId, budget, quality, selectedStrategy(),
+                eco ? 1 : 0)) {
+            showTransient("決策送出失敗，連線可能已中斷");
+            return;
         }
-        ackLabel.setForeground(MUTED);
+        pendingAck = new SentDecision(budget, quality, eco);
+        decisionDirty = false;
+        ackTimeoutTimer.playFromStart();
+        ackLabel.setStyle("-fx-text-fill: " + MUTED + "; -fx-font-size: 12px;");
         ackLabel.setText("等待伺服器確認…");
-        client.sendDecision(assignedId, budget, quality, selectedStrategy(), eco? 1: 0);
+    }
+
+    /** ACK 逾時：該筆可能被拒（限頻／參數錯誤）或遺失，清除在途狀態並重送最新值。 */
+    private void onAckTimeout() {
+        if (pendingAck == null) {
+            return;
+        }
+        pendingAck = null;
+        if (decisionDirty) {
+            submitDecision();
+        } else if (inWarRoom && !gameOver) {
+            ackLabel.setStyle("-fx-text-fill: " + WARN + "; -fx-font-size: 12px;");
+            ackLabel.setText("決策確認逾時，變更滑桿或按提交可重送");
+        }
     }
 
     /** 本地限頻：滑動視窗每秒至多 10 次（伺服器 per-connection 上限）。 */
@@ -1014,12 +1075,14 @@ public final class WarRoomApp implements NetworkClient.Listener {
     }
 
     private void updateDecisionControlsEnabled() {
-        boolean enabled =!ecoCheck.isSelected();
-        budgetSlider.setEnabled(enabled);
-        qualitySlider.setEnabled(enabled);
-        for (JRadioButton rb: strategyButtons) {
-            rb.setEnabled(enabled);
+        boolean enabled = !ecoCheck.isSelected() && !gameOver;
+        budgetSlider.setDisable(!enabled);
+        qualitySlider.setDisable(!enabled);
+        for (RadioButton rb : strategyButtons) {
+            rb.setDisable(!enabled);
         }
+        ecoCheck.setDisable(gameOver);
+        submitButton.setDisable(gameOver);
     }
 
     private void refreshDecisionLabels() {
@@ -1029,31 +1092,31 @@ public final class WarRoomApp implements NetworkClient.Listener {
 
     private void refreshCostLabel() {
         if (ecoCheck.isSelected()) {
-            costLabel.setForeground(WARN);
+            costLabel.setStyle("-fx-text-fill: " + WARN + ";");
             costLabel.setText(String.format("預估總成本：%.1f M（休團維持費）",
                     GameConfig.ECO_OPEX));
             return;
         }
-        int company = assignedId >= 0? assignedId: 0;
+        int company = assignedId >= 0 ? assignedId : 0;
         double qualityCost = GameConfig.qualityCost(
                 company, currentQuality(), selectedStrategy());
         double total = currentBudget() + qualityCost;
-        double myCash = assignedId >= 0? cash[assignedId]: GameConfig.INITIAL_CASH;
+        double myCash = assignedId >= 0 ? cash[assignedId] : GameConfig.INITIAL_CASH;
         String text = String.format("預估總成本：%.1f M（預算 %.1f + 製作費 %.1f）",
                 total, currentBudget(), qualityCost);
+        String color = "#E8EAF0";
         if (myCash < 5.0) {
-            costLabel.setForeground(BAD);
+            color = BAD;
             text += "　現金低於 5M，將強制財務重整";
         } else if (total > myCash) {
-            costLabel.setForeground(BAD);
+            color = BAD;
             text += String.format("　超過現金 %.1f M，伺服器將裁剪", myCash);
         } else if (total < GameConfig.ECO_OPEX) {
-            costLabel.setForeground(WARN);
+            color = WARN;
             text += String.format("　低於成本地板 %.0f M，將以地板計費",
                     GameConfig.ECO_OPEX);
-        } else {
-            costLabel.setForeground(FG);
         }
+        costLabel.setStyle("-fx-text-fill: " + color + ";");
         costLabel.setText(text);
     }
 
@@ -1072,40 +1135,37 @@ public final class WarRoomApp implements NetworkClient.Listener {
         }
         Arrays.sort(order, (a, b) -> {
             int cmp = Float.compare(prices[b], prices[a]);
-            return cmp!= 0? cmp: Integer.compare(a, b);
+            return cmp != 0 ? cmp : Integer.compare(a, b);
         });
-        tableOrder = Arrays.stream(order).mapToInt(Integer::intValue).toArray();
 
         float[] prev = priceHistory.size() >= 2
-                ? priceHistory.get(priceHistory.size() - 2): null;
-        tableModel.setRowCount(0);
+                ? priceHistory.get(priceHistory.size() - 2) : null;
+        List<LeaderRow> rows = new ArrayList<>(order.length);
         for (int rank = 0; rank < order.length; rank++) {
             int id = order[rank];
             double changePct = 0.0;
-            if (prev!= null && id < prev.length && prev[id] > 0) {
+            if (prev != null && id < prev.length && prev[id] > 0) {
                 changePct = (prices[id] - prev[id]) / prev[id] * 100.0;
             }
-            String change = String.format("%+.2f%%", changePct);
-            if (changePct == 0.0) {
-                change = "0.00%";
-            }
-            tableModel.addRow(new Object[]{
-                "#" + (rank + 1),
-                companyName(id),
-                operatorLabel(id),
-                String.format("%.2f", prices[id]),
-                change,
-                String.format("%.1f", cash[id])
-            });
+            String change = changePct == 0.0 ? "0.00%"
+                    : String.format("%+.2f%%", changePct);
+            rows.add(new LeaderRow(rank + 1, id, companyName(id), operatorLabel(id),
+                    String.format("%.2f", prices[id]), change, changePct,
+                    String.format("%.1f", cash[id])));
         }
+        table.getItems().setAll(rows);
+        table.refresh();
     }
 
     private String operatorLabel(int companyId) {
+        if (companyId < 0 || companyId >= GameConfig.NUM_COMPANIES) {
+            return "[AI]";
+        }
         if (seatType[companyId] == 1) {
             String name = playerNames[companyId];
-            return (name == null || name.isEmpty())? "[玩家]": name;
+            return (name == null || name.isEmpty()) ? "[玩家]" : name;
         }
-        return seatType[companyId] == 2? "[AI 託管]": "[AI]";
+        return seatType[companyId] == 2 ? "[AI 託管]" : "[AI]";
     }
 
     private void updateRoundLabel() {
@@ -1114,11 +1174,12 @@ public final class WarRoomApp implements NetworkClient.Listener {
                 : "Round " + currentRound + " / " + GameConfig.TOTAL_ROUNDS);
     }
 
-    private void startCountdown(long windowMs) {
-        countdownWindowMs = Math.max(1, windowMs);
-        countdownEndAt = System.currentTimeMillis() + windowMs;
-        countdownBar.setForeground(ACCENT);
-        countdownTimer.restart();
+    /** remainMs 為剩餘時間、windowMs 為完整窗口，進度條以完整窗口為分母。 */
+    private void startCountdown(long remainMs, long windowMs) {
+        countdownWindowMs = Math.max(1, Math.max(windowMs, remainMs));
+        countdownEndAt = System.currentTimeMillis() + Math.max(0, remainMs);
+        countdownBar.getStyleClass().remove("danger");
+        countdownTimer.playFromStart();
         tickCountdown();
     }
 
@@ -1126,31 +1187,40 @@ public final class WarRoomApp implements NetworkClient.Listener {
         long remain = countdownEndAt - System.currentTimeMillis();
         if (remain <= 0) {
             countdownTimer.stop();
-            countdownBar.setValue(0);
+            countdownBar.setProgress(0);
             countdownLabel.setText("結算中…");
             return;
         }
-        countdownBar.setValue((int) (remain * 1000 / countdownWindowMs));
-        countdownBar.setForeground(remain < 3000? BAD: ACCENT);
+        countdownBar.setProgress((double) remain / countdownWindowMs);
+        if (remain < 3000) {
+            if (!countdownBar.getStyleClass().contains("danger")) {
+                countdownBar.getStyleClass().add("danger");
+            }
+        } else {
+            countdownBar.getStyleClass().remove("danger");
+        }
         countdownLabel.setText(String.format("決策倒數 %.1f 秒", remain / 1000.0));
     }
 
     private void stopCountdown(String label) {
         countdownTimer.stop();
-        countdownBar.setValue(0);
+        countdownBar.setProgress(0);
+        countdownBar.getStyleClass().remove("danger");
         countdownLabel.setText(label);
     }
 
     private static String modeName(int mode) {
-        return mode == 1? "多核": "單核";
+        return mode == 1 ? "多核" : "單核";
     }
 
     private void updateModeControl() {
         modeButton.setVisible(isHost);
+        modeButton.setManaged(isHost);
         modeLabel.setVisible(!isHost);
+        modeLabel.setManaged(!isHost);
         if (isHost) {
             String text = "算力模式：" + modeName(activeMode);
-            if (modeSwitchPending && pendingMode!= activeMode) {
+            if (modeSwitchPending && pendingMode != activeMode) {
                 text += " → " + modeName(pendingMode) + "（下一回合生效）";
             } else {
                 text += "（點擊切換）";
@@ -1162,21 +1232,27 @@ public final class WarRoomApp implements NetworkClient.Listener {
     }
 
     private void onModeButtonClicked() {
-        if (!isHost ||!client.isConnected()) {
+        if (!isHost || !client.isConnected()) {
             return;
         }
-        pendingMode = 1 - pendingMode;
+        int target = 1 - pendingMode;
+        if (!client.sendModeSwitch(target)) {
+            showTransient("模式切換送出失敗，連線可能已中斷");
+            return;
+        }
+        pendingMode = target;
         modeSwitchPending = true;
-        client.sendModeSwitch(pendingMode);
         updateModeControl();
     }
 
     private void appendChat(String line) {
-        if (chatArea.getDocument().getLength() > 30_000) {
-            chatArea.setText(chatArea.getText().substring(15_000));
+        String text = chatArea.getText();
+        if (text.length() > 30_000) {
+            // 以行邊界截斷，避免切在 surrogate pair 或半行中間。
+            int cut = text.indexOf('\n', text.length() - 15_000);
+            chatArea.setText(cut >= 0 ? text.substring(cut + 1) : "");
         }
-        chatArea.append(line + "\n");
-        chatArea.setCaretPosition(chatArea.getDocument().getLength());
+        chatArea.appendText(line + "\n");
     }
 
     private void appendSystem(String message) {
@@ -1185,11 +1261,11 @@ public final class WarRoomApp implements NetworkClient.Listener {
 
     private void showTransient(String message) {
         transientLabel.setText(message);
-        transientTimer.restart();
+        transientTimer.playFromStart();
     }
 
     private void sendChatFromInput() {
-        String text = chatField.getText().trim();
+        String text = chatField.getText() == null ? "" : chatField.getText().trim();
         if (text.isEmpty() || assignedId < 0) {
             return;
         }
@@ -1197,18 +1273,23 @@ public final class WarRoomApp implements NetworkClient.Listener {
             showTransient("尚未連線，訊息未送出");
             return;
         }
+        if (modifiedUtf8Length(text) > MAX_CHAT_BYTES) {
+            // 不靜默截斷：保留輸入讓玩家自行縮短。
+            showTransient("訊息過長（上限約 170 個中文字），請縮短後再送");
+            return;
+        }
         long now = System.currentTimeMillis();
         if (now - lastChatSentAt < MIN_CHAT_INTERVAL_MS) {
             showTransient("操作過於頻繁，請稍候再試");
             return;
         }
-        if (text.length() > MAX_CHAT_CHARS) {
-            text = text.substring(0, MAX_CHAT_CHARS);
+        if (!client.sendChat(assignedId, text)) {
+            showTransient("訊息送出失敗，連線可能已中斷");
+            return;
         }
         lastChatSentAt = now;
-        chatField.setText("");
+        chatField.clear();
         // 伺服器廣播回送後才顯示，避免與回送重複。
-        client.sendChat(assignedId, text);
     }
 
     private static String companyName(int companyId) {
@@ -1225,8 +1306,37 @@ public final class WarRoomApp implements NetworkClient.Listener {
         System.arraycopy(src, 0, dst, 0, Math.min(src.length, dst.length));
     }
 
+    /** 顯示對話框；已有對話框開啟時改以狀態／提示呈現，避免 modal 疊 modal。 */
+    private void showAlert(Alert.AlertType type, String title, String content) {
+        if (alertShowing > 0) {
+            showTransient(title + "：" + content.replace('\n', ' '));
+            setStatus(title + "：" + content.replace('\n', ' '), WARN);
+            return;
+        }
+        Alert alert = new Alert(type, content);
+        alert.setTitle(title);
+        alert.setHeaderText(null);
+        alert.initOwner(stage);
+        styleDialog(alert);
+        alertShowing++;
+        try {
+            alert.showAndWait();
+        } finally {
+            alertShowing--;
+        }
+    }
+
+    private void styleDialog(Alert alert) {
+        alert.getDialogPane().getStylesheets().add(
+                getClass().getResource("/warroom.css").toExternalForm());
+        if (fontFamily != null) {
+            alert.getDialogPane().setStyle(
+                    "-fx-font-family: '" + fontFamily + "';");
+        }
+    }
+
     // =====================================================================
-    // NetworkClient.Listener 回呼（NetworkClient 保證在 EDT 上呼叫）
+    // NetworkClient.Listener 回呼（NetworkClient 保證經 FX 執行緒呼叫）
     // =====================================================================
 
     @Override
@@ -1234,6 +1344,7 @@ public final class WarRoomApp implements NetworkClient.Listener {
         joining = false;
         if (!result.ok() || result.assignedId() < 0
                 || result.assignedId() >= GameConfig.NUM_COMPANIES) {
+            refreshLobbyCards();
             setStatus("加入失敗，請重新選擇公司", BAD);
             return;
         }
@@ -1246,15 +1357,19 @@ public final class WarRoomApp implements NetworkClient.Listener {
         activeMode = result.activeMode();
         pendingMode = activeMode;
         modeSwitchPending = false;
+        gameOver = false;
+        pendingAck = null;
+        decisionDirty = false;
+        ackTimeoutTimer.stop();
         copyInto(result.cash(), cash);
         Arrays.fill(revenues, 0.0f);
         seatType[assignedId] = 1;
         playerNames[assignedId] = myName;
 
         priceHistory.clear();
-        if (result.priceHistory()!= null) {
-            for (float[] row: result.priceHistory()) {
-                if (row!= null) {
+        if (result.priceHistory() != null) {
+            for (float[] row : result.priceHistory()) {
+                if (row != null) {
                     priceHistory.add(row.clone());
                 }
             }
@@ -1266,13 +1381,19 @@ public final class WarRoomApp implements NetworkClient.Listener {
         }
         copyInto(priceHistory.get(priceHistory.size() - 1), prices);
 
+        // 賽季結束展示期中途加入：歷史已滿 13 列且無剩餘決策時間，
+        // 直接進入賽季結束狀態鎖定決策台，等 reset 切回大廳。
+        if (result.remainMs() <= 0 && currentRound >= GameConfig.TOTAL_ROUNDS
+                && priceHistory.size() > GameConfig.TOTAL_ROUNDS) {
+            gameOver = true;
+        }
+
         // 決策台預設值：預算 37M（近似均衡基準）、品質 1.5、均衡策略、非休團。
         suppressDecisionEvents = true;
         try {
-            int maxTenths = Math.max(100, (int) Math.ceil(cash[assignedId] * 10));
-            budgetSlider.setMaximum(maxTenths);
-            budgetSlider.setValue((int) Math.round(
-                    Math.min(37.0, cash[assignedId]) * 10));
+            double maxTenths = Math.max(100, Math.ceil(cash[assignedId] * 10));
+            budgetSlider.setMax(maxTenths);
+            budgetSlider.setValue(Math.round(Math.min(37.0, cash[assignedId]) * 10));
             qualitySlider.setValue(15);
             strategyButtons[0].setSelected(true);
             ecoCheck.setSelected(false);
@@ -1280,12 +1401,12 @@ public final class WarRoomApp implements NetworkClient.Listener {
             suppressDecisionEvents = false;
         }
         updateDecisionControlsEnabled();
-        sentQueue.clear();
         ackLabel.setText("");
 
         ownCompanyLabel.setText("操盤：" + companyName(assignedId)
-                + (isHost? "（房主）": ""));
-        ownCompanyLabel.setForeground(ChartPanel.colorFor(assignedId));
+                + (isHost ? "（房主）" : ""));
+        ownCompanyLabel.setStyle("-fx-font-size: 15px; -fx-font-weight: bold;"
+                + " -fx-text-fill: " + PriceChartView.colorCss(assignedId) + ";");
         fanLabel.setText(String.format("粉絲規模：%,d", result.fanCount()));
         computeLabel.setText("結算耗時：—");
         updateRoundLabel();
@@ -1297,15 +1418,19 @@ public final class WarRoomApp implements NetworkClient.Listener {
         refreshLobbyCards();
 
         inWarRoom = true;
-        cards.show(root, CARD_WAR);
+        lobbyPane.setVisible(false);
+        warPane.setVisible(true);
+        marquee.startScrolling();
         appendSystem("已加入 " + companyName(assignedId)
-                + (isHost? "，你是房主，可切換單／多核模式": ""));
-        if (result.remainMs() > 0) {
-            startCountdown(result.remainMs());
+                + (isHost ? "，你是房主，可切換單／多核模式" : ""));
+        if (gameOver) {
+            stopCountdown("賽季結束，等待新賽季…");
+        } else if (result.remainMs() > 0) {
+            startCountdown(result.remainMs(), GameConfig.DECISION_WINDOW_MS);
         } else {
-            stopCountdown(currentRound <= 0? "等待開局…": "結算中…");
+            stopCountdown(currentRound <= 0 ? "等待開局…" : "結算中…");
         }
-        if (currentRound >= 1) {
+        if (currentRound >= 1 && !gameOver) {
             // 中途加入／重連：立即登記目前決策（結算中則由伺服器排入下一回合）。
             submitDecision();
         }
@@ -1314,20 +1439,22 @@ public final class WarRoomApp implements NetworkClient.Listener {
     @Override
     public void onLobbyState(Protocol.LobbyState state) {
         hostId = state.hostCompanyId();
-        if (state.seatType()!= null) {
+        if (state.seatType() != null) {
             System.arraycopy(state.seatType(), 0, seatType, 0,
                     Math.min(state.seatType().length, seatType.length));
         }
-        if (state.playerNames()!= null) {
-            for (int i = 0; i < Math.min(state.playerNames().length, playerNames.length); i++) {
-                playerNames[i] = state.playerNames()[i] == null? "": state.playerNames()[i];
+        if (state.playerNames() != null) {
+            for (int i = 0; i < Math.min(state.playerNames().length,
+                    playerNames.length); i++) {
+                playerNames[i] = state.playerNames()[i] == null
+                        ? "" : state.playerNames()[i];
             }
         }
         refreshLobbyCards();
 
         boolean allEmpty = true;
-        for (byte seat: seatType) {
-            if (seat!= 0) {
+        for (byte seat : seatType) {
+            if (seat != 0) {
                 allEmpty = false;
                 break;
             }
@@ -1345,7 +1472,7 @@ public final class WarRoomApp implements NetworkClient.Listener {
         if (assignedId >= 0) {
             isHost = hostId == assignedId;
             ownCompanyLabel.setText("操盤：" + companyName(assignedId)
-                    + (isHost? "（房主）": ""));
+                    + (isHost ? "（房主）" : ""));
             updateModeControl();
             refreshTable();
         }
@@ -1354,12 +1481,20 @@ public final class WarRoomApp implements NetworkClient.Listener {
     @Override
     public void onRoundStart(Protocol.RoundStart start) {
         currentRound = start.round();
-        // 房主先前切換的模式於本回合生效（§5.2 PKT_MODE_SWITCH）。
-        activeMode = pendingMode;
-        modeSwitchPending = false;
+        // 本回合實際生效模式以封包為準（房主先前切換於此生效，§5.2）。
+        activeMode = start.activeMode();
+        if (modeSwitchPending && pendingMode == activeMode) {
+            modeSwitchPending = false;
+        }
+        if (!isHost) {
+            pendingMode = activeMode;
+            modeSwitchPending = false;
+        }
+        gameOver = false;
+        updateDecisionControlsEnabled();
         updateRoundLabel();
         updateModeControl();
-        startCountdown(start.windowMs());
+        startCountdown(start.windowMs(), start.windowMs());
         if (inWarRoom && assignedId >= 0) {
             // 自動送出目前決策，確保未操作滑桿時也有決策登記；
             // 若上回合有 queuedForNext 決策，滑桿值即為該決策，送出結果一致。
@@ -1370,24 +1505,32 @@ public final class WarRoomApp implements NetworkClient.Listener {
 
     @Override
     public void onDecisionAck(Protocol.DecisionAck ack) {
-        SentDecision sent = sentQueue.pollFirst();
-        String queued = ack.queuedForNext()? "（下一回合生效）": "";
-        boolean clipped = sent!= null &&!sent.eco()
+        SentDecision sent = pendingAck;
+        pendingAck = null;
+        ackTimeoutTimer.stop();
+        String queued = ack.queuedForNext() ? "（下一回合生效）" : "";
+        boolean clipped = sent != null && !sent.eco()
                 && (Math.abs(ack.clampedBudget() - sent.budget()) > 0.01f
                 || Math.abs(ack.clampedQuality() - sent.quality()) > 0.001f);
         if (clipped) {
-            ackLabel.setForeground(WARN);
+            ackLabel.setStyle("-fx-text-fill: " + WARN + "; -fx-font-size: 12px;");
             ackLabel.setText(String.format(
                     "伺服器已裁剪：預算 %.1f M／品質 %.2f%s",
                     ack.clampedBudget(), ack.clampedQuality(), queued));
         } else {
-            ackLabel.setForeground(MUTED);
+            ackLabel.setStyle("-fx-text-fill: " + MUTED + "; -fx-font-size: 12px;");
             ackLabel.setText("決策已接受（Round " + ack.acceptedRound() + "）" + queued);
+        }
+        if (decisionDirty) {
+            submitDecision();
         }
     }
 
     @Override
     public void onMarketTick(Protocol.MarketTick tick) {
+        if (tick.round() < 0 || tick.round() > GameConfig.TOTAL_ROUNDS) {
+            return; // 異常回合數不污染走勢歷史索引
+        }
         currentRound = tick.round();
         activeMode = tick.activeMode();
         if (!modeSwitchPending) {
@@ -1417,10 +1560,8 @@ public final class WarRoomApp implements NetworkClient.Listener {
         if (assignedId >= 0) {
             suppressDecisionEvents = true;
             try {
-                int maxTenths = Math.max(0, (int) Math.ceil(cash[assignedId] * 10));
-                if (budgetSlider.getMaximum()!= maxTenths) {
-                    budgetSlider.setMaximum(Math.max(1, maxTenths));
-                }
+                double maxTenths = Math.max(0, Math.ceil(cash[assignedId] * 10));
+                budgetSlider.setMax(Math.max(1, maxTenths));
                 if (budgetSlider.getValue() > maxTenths) {
                     budgetSlider.setValue(maxTenths);
                 }
@@ -1448,14 +1589,14 @@ public final class WarRoomApp implements NetworkClient.Listener {
 
     @Override
     public void onNewsEvent(Protocol.NewsEvent news) {
-        String headline = news.headline() == null? "": news.headline();
+        String headline = news.headline() == null ? "" : news.headline();
         marquee.setHeadline("【快訊】" + headline);
         appendChat("【快訊】" + headline);
     }
 
     @Override
     public void onChat(Protocol.Chat chat) {
-        String message = chat.message() == null? "": chat.message();
+        String message = chat.message() == null ? "" : chat.message();
         if (chat.senderCompanyId() < 0) {
             appendSystem(message);
         } else {
@@ -1475,9 +1616,9 @@ public final class WarRoomApp implements NetworkClient.Listener {
         if (assignedId >= 0) {
             isHost = hostId == assignedId;
             ownCompanyLabel.setText("操盤：" + companyName(assignedId)
-                    + (isHost? "（房主）": ""));
+                    + (isHost ? "（房主）" : ""));
         }
-        if (isHost &&!wasHost) {
+        if (isHost && !wasHost) {
             appendSystem("你已成為房主，可切換單／多核模式");
             showTransient("你已成為房主");
         }
@@ -1489,55 +1630,57 @@ public final class WarRoomApp implements NetworkClient.Listener {
     @Override
     public void onError(Protocol.ErrorPacket error) {
         String reason = error.reason() == null || error.reason().isBlank()
-                ? "": "（" + error.reason() + "）";
+                ? "" : "（" + error.reason() + "）";
         switch (error.errorCode()) {
-        case Protocol.ERR_SEAT_TAKEN -> {
+            case Protocol.ERR_SEAT_TAKEN -> {
                 joining = false;
+                refreshLobbyCards();
                 setStatus("該席次已被真人玩家佔用，請選擇其他公司" + reason, WARN);
-                JOptionPane.showMessageDialog(frame,
-                        "該席次已被真人玩家佔用，請選擇空位或 AI 託管席次。" + reason,
-                        "席次已被佔用", JOptionPane.WARNING_MESSAGE);
+                if (!inWarRoom) {
+                    showAlert(Alert.AlertType.WARNING, "席次已被佔用",
+                            "該席次已被真人玩家佔用，請選擇空位或 AI 託管席次。" + reason);
+                }
             }
-        case Protocol.ERR_VERSION_MISMATCH -> {
-                JOptionPane.showMessageDialog(frame,
-                        "協定版本不符，請更新客戶端後再連線。" + reason,
-                        "版本不符", JOptionPane.ERROR_MESSAGE);
+            case Protocol.ERR_VERSION_MISMATCH -> {
                 client.close();
                 backToLobby("協定版本不符，連線已關閉", BAD);
+                showAlert(Alert.AlertType.ERROR, "版本不符",
+                        "協定版本不符，請更新客戶端後再連線。" + reason);
             }
-        case Protocol.ERR_NOT_HOST -> {
+            case Protocol.ERR_NOT_HOST -> {
                 isHost = false;
                 pendingMode = activeMode;
                 modeSwitchPending = false;
                 updateModeControl();
                 showTransient("僅房主可切換算力模式" + reason);
             }
-        case Protocol.ERR_RATE_LIMITED -> showTransient("操作過於頻繁，請稍候再試");
-        case Protocol.ERR_SERVER_SHUTDOWN -> {
-                JOptionPane.showMessageDialog(frame,
-                        "伺服器已關閉。" + reason,
-                        "伺服器關閉", JOptionPane.INFORMATION_MESSAGE);
+            case Protocol.ERR_RATE_LIMITED -> showTransient("操作過於頻繁，請稍候再試");
+            case Protocol.ERR_SERVER_SHUTDOWN -> {
                 client.close();
                 backToLobby("伺服器已關閉", BAD);
+                showAlert(Alert.AlertType.INFORMATION, "伺服器關閉",
+                        "伺服器已關閉。" + reason);
             }
-        case Protocol.ERR_SIMULATION_FAILED -> {
+            case Protocol.ERR_SIMULATION_FAILED -> {
                 appendSystem("本回合結算異常，已跳過並進入下一回合決策" + reason);
                 showTransient("本回合結算異常，已跳過");
             }
-        case Protocol.ERR_INVALID_PARAM -> {
+            case Protocol.ERR_INVALID_PARAM -> {
                 if (inWarRoom) {
                     showTransient("參數錯誤，決策未接受" + reason);
                     appendSystem("參數錯誤" + reason);
                 } else {
                     joining = false;
+                    refreshLobbyCards();
                     setStatus("參數錯誤" + reason, WARN);
                 }
             }
-        default -> {
+            default -> {
                 if (inWarRoom) {
                     showTransient("伺服器錯誤（code " + error.errorCode() + "）" + reason);
                 } else {
                     joining = false;
+                    refreshLobbyCards();
                     setStatus("伺服器錯誤（code " + error.errorCode() + "）" + reason, WARN);
                 }
             }
@@ -1545,43 +1688,60 @@ public final class WarRoomApp implements NetworkClient.Listener {
     }
 
     @Override
-    public void onGameOver(Protocol.GameOver gameOver) {
+    public void onGameOver(Protocol.GameOver gameOverPacket) {
+        if (gameOver) {
+            return; // 重複封包不重跳對話框
+        }
+        gameOver = true;
+        debounceTimer.stop();
+        retryTimer.stop();
+        updateDecisionControlsEnabled();
         stopCountdown("賽季結束");
         StringBuilder sb = new StringBuilder();
         sb.append("【賽季結束 — 最終排名】\n");
-        int[] ranked = gameOver.rankedCompanyIds();
-        if (ranked!= null) {
+        int[] ranked = gameOverPacket.rankedCompanyIds();
+        if (ranked != null) {
             for (int rank = 0; rank < ranked.length; rank++) {
                 int id = ranked[rank];
-                float finalPrice = valueAt(gameOver.finalPrices(), id);
-                float cumRev = valueAt(gameOver.cumulativeRevenues(), id);
+                float finalPrice = valueAt(gameOverPacket.finalPrices(), id);
+                float cumRev = valueAt(gameOverPacket.cumulativeRevenues(), id);
                 sb.append(String.format("#%-2d %-22s 股價 %8.2f　累計營收 %8.1f M　[%s]%s%n",
                         rank + 1, companyName(id), finalPrice, cumRev,
-                        operatorLabel(id), id == assignedId? "　★ 你": ""));
+                        operatorLabel(id), id == assignedId ? "　★ 你" : ""));
             }
         }
         sb.append("約 30 秒後自動開新賽季，將切回大廳重新選擇公司。");
         String text = sb.toString();
-        for (String line: text.split("\n")) {
+        for (String line : text.split("\n")) {
             appendChat(line);
         }
-        JTextArea area = new JTextArea(text, 14, 66);
+        if (!inWarRoom || alertShowing > 0) {
+            return;
+        }
+        TextArea area = new TextArea(text);
         area.setEditable(false);
-        area.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
-        area.setBackground(PANEL_DARK);
-        area.setForeground(FG);
-        JScrollPane scroll = new JScrollPane(area);
-        scroll.getViewport().setBackground(PANEL_DARK);
-        scroll.setPreferredSize(new Dimension(600, 320));
-        JOptionPane.showMessageDialog(frame, scroll,
-                "賽季結束 — 最終排名", JOptionPane.INFORMATION_MESSAGE);
+        area.setWrapText(false);
+        area.setPrefSize(600, 320);
+        area.setStyle("-fx-font-family: 'Consolas', 'Menlo', monospace;"
+                + " -fx-font-size: 13px;");
+        Alert alert = new Alert(Alert.AlertType.INFORMATION);
+        alert.setTitle("賽季結束 — 最終排名");
+        alert.setHeaderText(null);
+        alert.getDialogPane().setContent(area);
+        alert.setResizable(true);
+        alert.initOwner(stage);
+        styleDialog(alert);
+        alertShowing++;
+        try {
+            alert.showAndWait();
+        } finally {
+            alertShowing--;
+        }
     }
 
     @Override
     public void onDisconnected(String reason) {
-        Arrays.fill(seatType, (byte) 0);
-        Arrays.fill(playerNames, "");
-        hostId = -1;
+        clearSeatState();
         backToLobby("已斷線：" + reason + "（點選公司卡片可重新連線）", BAD);
     }
 
