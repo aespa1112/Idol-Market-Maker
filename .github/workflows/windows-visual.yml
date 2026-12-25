@@ -3,7 +3,9 @@
 # Windows 上的渲染、微軟正黑體（Microsoft JhengHei）命中。
 # 觸發：相關路徑的 PR（合併前實跑路徑）與 workflow_dispatch
 # （workflow_dispatch 需本檔已在預設分支才生效）。
-# 截圖與字型報告上傳 artifact「windows-visual」；任一預期產物缺失
+# 另含真 socket 連線截圖（05）與 125%/150% uiScale 縮放截圖
+# （06/07，scale 未生效 harness 明確失敗）。截圖與報告上傳
+# artifact「windows-visual」；任一預期產物缺失
 # 最後驗證步驟使 job 失敗，artifact 仍以 if: always() 上傳判讀。
 # JavaFX 21.0.6 由 pom.xml 既有依賴經 Maven 取得（Windows classifier
 # 自動解析），不另外下載 SDK，版本與產品一致。
@@ -14,6 +16,7 @@ on:
       - 'tools/windows-visual/**'
       - '.github/workflows/windows-visual.yml'
       - 'src/main/java/com/idolmarketmaker/client/**'
+      - 'src/main/java/com/idolmarketmaker/server/**'
       - 'src/main/resources/**'
       - 'pom.xml'
   workflow_dispatch:
@@ -77,6 +80,44 @@ jobs:
             -cp "target/visual-classes;target/classes;$cp" `
             WindowsVisualHarness --out=windows-visual-out
           exit $LASTEXITCODE
+      - name: Run live-socket harness (real MarketServer join)
+        shell: pwsh
+        run: |
+          $cp = Get-Content target/cp.txt -Raw
+          $fx = ($cp -split ';' | Where-Object { $_ -match 'javafx-(base|graphics|controls)-' }) -join ';'
+          java "-Dfile.encoding=UTF-8" "-Dprism.order=sw" `
+            "-Djava.net.preferIPv4Stack=true" `
+            --module-path $fx --add-modules javafx.controls `
+            -cp "target/visual-classes;target/classes;$cp" `
+            WindowsVisualHarness --out=windows-visual-out `
+            --mode=live-socket --report=live-socket-report.txt
+          exit $LASTEXITCODE
+      - name: Run scale harness 125 percent (glass.win.uiScale)
+        shell: pwsh
+        run: |
+          $cp = Get-Content target/cp.txt -Raw
+          $fx = ($cp -split ';' | Where-Object { $_ -match 'javafx-(base|graphics|controls)-' }) -join ';'
+          java "-Dfile.encoding=UTF-8" "-Dprism.order=sw" `
+            "-Dglass.win.uiScale=1.25" `
+            --module-path $fx --add-modules javafx.controls `
+            -cp "target/visual-classes;target/classes;$cp" `
+            WindowsVisualHarness --out=windows-visual-out `
+            --mode=scale --expect-scale=1.25 `
+            --shot=06-war-scale125.png --report=scale125-report.txt
+          exit $LASTEXITCODE
+      - name: Run scale harness 150 percent (glass.win.uiScale)
+        shell: pwsh
+        run: |
+          $cp = Get-Content target/cp.txt -Raw
+          $fx = ($cp -split ';' | Where-Object { $_ -match 'javafx-(base|graphics|controls)-' }) -join ';'
+          java "-Dfile.encoding=UTF-8" "-Dprism.order=sw" `
+            "-Dglass.win.uiScale=1.5" `
+            --module-path $fx --add-modules javafx.controls `
+            -cp "target/visual-classes;target/classes;$cp" `
+            WindowsVisualHarness --out=windows-visual-out `
+            --mode=scale --expect-scale=1.5 `
+            --shot=07-war-scale150.png --report=scale150-report.txt
+          exit $LASTEXITCODE
       - name: Upload screenshots and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -91,7 +132,11 @@ jobs:
           $expected = @(
             '01-lobby-1440x900.png', '02-lobby-1100x700.png',
             '03-war-1440x900.png', '04-war-1100x700.png',
-            'font-report.txt', 'diagnostics.txt', 'runner-diagnostics.txt')
+            '05-live-socket-war-1440x900.png',
+            '06-war-scale125.png', '07-war-scale150.png',
+            'font-report.txt', 'diagnostics.txt', 'runner-diagnostics.txt',
+            'live-socket-report.txt', 'scale125-report.txt',
+            'scale150-report.txt')
           $missing = $expected | Where-Object {
             -not (Test-Path "windows-visual-out/$_") -or
             (Get-Item "windows-visual-out/$_").Length -eq 0 }
