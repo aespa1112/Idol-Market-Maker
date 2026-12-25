@@ -642,6 +642,9 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         chatField.setPromptText("輸入訊息，Enter 送出");
         chatField.setOnAction(e -> sendChatFromInput());
         Button send = new Button("送出");
+        // 最小視窗寬度下輸入框可縮、按鈕文字不可被壓成省略號。
+        send.setMinWidth(Region.USE_PREF_SIZE);
+        chatField.setMinWidth(0);
         send.setOnAction(e -> sendChatFromInput());
         HBox inputRow = new HBox(6, chatField, send);
         HBox.setHgrow(chatField, Priority.ALWAYS);
