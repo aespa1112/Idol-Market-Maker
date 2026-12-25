@@ -72,7 +72,7 @@ jobs:
           $cp = Get-Content target/cp.txt -Raw
           $fx = ($cp -split ';' | Where-Object { $_ -match 'javafx-(base|graphics|controls)-' }) -join ';'
           "javafxModulePath=$fx"
-          java -Dfile.encoding=UTF-8 -Dprism.order=sw `
+          java "-Dfile.encoding=UTF-8" "-Dprism.order=sw" `
             --module-path $fx --add-modules javafx.controls `
             -cp "target/visual-classes;target/classes;$cp" `
             WindowsVisualHarness --out=windows-visual-out
