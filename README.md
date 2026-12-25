@@ -89,7 +89,10 @@ Socket 整合（大廳席次先行、加入／佔位重試、決策、聊天、�
 找得到 JavaFX 時連 GUI 一起編譯驗證；找不到時明示略過 GUI 編譯，測試仍完整執行。
 
 - **Windows 視覺驗證**：GitHub Actions `windows-latest` runner 截大廳／
-  戰情室並驗微軟正黑體命中，見 [`docs/windows-visual.md`](docs/windows-visual.md)。
+  戰情室、真 socket 加入與 125%/150% 縮放模擬，並驗微軟正黑體命中，
+  見 [`docs/windows-visual.md`](docs/windows-visual.md)。
+- **一般 CI**：`.github/workflows/ci.yml` 於 push／PR 編譯並跑
+  `TestMain` 全套（ubuntu-latest、Temurin 17）。
 - **v7.16 JavaFX GUI 與缺陷修正（2026-12-25）**：GUI 由 Swing 改 JavaFX 21
   （Canvas 走勢圖、TableView 排行榜、CSS 深色主題、卡片可鍵盤操作）；
   修正大廳席次不可見／佔位斷線、送出失敗假設成功、ACK 對照錯位、

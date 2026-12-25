@@ -17,6 +17,18 @@ JAVA-FINAL Batch BD，以 GitHub Actions `windows-latest` runner
   3. `03-war-1440x900.png` 戰情室（Round 6、走勢圖、排行榜、
      決策台、快訊跑馬燈、聊天）
   4. `04-war-1100x700.png` 戰情室最小視窗
+  5. `05-live-socket-war-1440x900.png` 真 socket 戰情室
+     （`--mode=live-socket`：同 JVM 起 `MarketServer` ephemeral
+     port，`WarRoomApp` 以 `--host/--port/--name/--join=0` 真連線
+     加入；確定性輪詢 UI 狀態等 Round 1＋決策 ACK，逾時附 Label
+     診斷失敗）
+  6. `06-war-scale125.png`／`07-war-scale150.png` DPI 縮放模擬
+     （`--mode=scale`，workflow 分開 JVM 以
+     `-Dglass.win.uiScale=1.25`／`1.5` 啟動；harness 先驗
+     Stage/Screen outputScale 與期望相符，未生效 exit 3 不截圖，
+     不拿 100% 圖充數；生效後以有效工作區邏輯尺寸
+     1440/scale × 900/scale 截圖，受視窗最小尺寸約束時報告
+     記錄實際 Scene 尺寸）
 - 字型證據 `font-report.txt`：JavaFX `Font.getFamilies()` 是否含
   `Microsoft JhengHei`、相關家族清單、`WarRoomApp` 字型偵測優先序
   的命中候選、含 CJK 文字 Label 的實際解析字型家族。預設嚴格：
@@ -33,7 +45,12 @@ JAVA-FINAL Batch BD，以 GitHub Actions `windows-latest` runner
   齊全，缺任一使 job 失敗。
 - 診斷檔：`diagnostics.txt`（OS／Java／JavaFX 版本／模式／每張
   截圖尺寸與大小）、`runner-diagnostics.txt`（runner OS 與系統
-  字型檢查）。
+  字型檢查）、`live-socket-report.txt`（真連線 port／加入／ACK
+  證據）、`scale125-report.txt`／`scale150-report.txt`
+  （outputScale 證據與實際邏輯 Scene 尺寸）。
+- 一般 CI `.github/workflows/ci.yml`：push 與 pull_request 都跑
+  （不過濾路徑），ubuntu-latest、Temurin 17，Maven 編譯主程式
+  （含 JavaFX GUI）與測試後執行 `TestMain` 全套。
 
 ## 觸發與判讀
 
@@ -51,12 +68,15 @@ JAVA-FINAL Batch BD，以 GitHub Actions `windows-latest` runner
   JhengHei 若靠 capability 安裝補上，證明的是「有字型時命中」，
   不等同 zh_TW 桌面預設環境。桌面實機確認仍是最終證據。
 - 截圖為 Scene snapshot（軟體渲染），非桌面合成器截圖：視窗
-  邊框、125%/150% DPI 縮放行為不在驗證範圍；1100x700 是
-  Scene 尺寸驗證最小版面，不等同縮放後的有效版面。
-- harness 以 fabricated packets 驅動畫面，不驗證真 socket
-  連線流程（該部分由 `TestMain` 的 Socket 整合測試覆蓋）；
-  跑馬燈與倒數為即時動畫，截圖像素不要求逐次一致，資料內容
-  為確定性公式。
+  邊框不在驗證範圍；1100x700 是 Scene 尺寸驗證最小版面。
+- 125%/150% 圖以 `glass.win.uiScale` 強制 JavaFX UI 縮放模擬，
+  並驗 outputScale 證據；不等同 Windows 桌面真 DPI 設定下的
+  視窗邊框、任務列與多螢幕行為，Win11 zh_TW 實機仍未驗。
+  150% 有效工作區邏輯尺寸（960x600）低於視窗最小尺寸
+  （1100x700），實際 Scene 會被最小尺寸撐大，報告如實記錄。
+- 01–04、06、07 以 fabricated packets 驅動畫面（確定性）；
+  05 為真 socket 加入流程。跑馬燈與倒數為即時動畫，截圖像素
+  不要求逐次一致。
 - 本機 Linux dry-run（`--allow-missing-jhenghei` + Xvfb）僅證明
   流程可通；本機無正黑體時中文呈替代字型或豆腐字屬預期，
   不是 Windows 證據。
