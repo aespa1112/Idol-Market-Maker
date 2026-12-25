@@ -88,6 +88,8 @@ Socket 整合（大廳席次先行、加入／佔位重試、決策、聊天、�
 未加入不收遊戲封包、NetworkClient 派送與送出回傳）。共 98 項。
 找得到 JavaFX 時連 GUI 一起編譯驗證；找不到時明示略過 GUI 編譯，測試仍完整執行。
 
+- **Windows 視覺驗證**：GitHub Actions `windows-latest` runner 截大廳／
+  戰情室並驗微軟正黑體命中，見 [`docs/windows-visual.md`](docs/windows-visual.md)。
 - **v7.16 JavaFX GUI 與缺陷修正（2026-12-25）**：GUI 由 Swing 改 JavaFX 21
   （Canvas 走勢圖、TableView 排行榜、CSS 深色主題、卡片可鍵盤操作）；
   修正大廳席次不可見／佔位斷線、送出失敗假設成功、ACK 對照錯位、
