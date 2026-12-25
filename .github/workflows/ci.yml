@@ -16,6 +16,16 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
+      - name: Verify shell scripts are executable after clone
+        run: |
+          for f in build.sh run-client.sh test.sh demo.sh scripts/javafx-env.sh; do
+            if [ ! -x "$f" ]; then
+              echo "ERROR: $f is not executable after clone (git mode lost +x)"
+              ls -l "$f"
+              exit 1
+            fi
+            echo "ok +x $f"
+          done
       - name: Compile app and tests
         run: |
           mvn -B -q compile org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
