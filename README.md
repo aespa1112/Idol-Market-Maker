@@ -4,7 +4,14 @@
 
 > **學術教學免責聲明**：本專題為大學資訊工程學系「視窗與網路程式設計」課程教學與系統架構展示用途。遊戲內所有企業代號、特性數值、股價波動與突發新聞事件均為純屬虛構之數學模擬設定，與現實世界任何娛樂公司之實際營運狀況無關。
 
-完整規格見 [`docs/SPEC-v7.16.md`](docs/SPEC-v7.16.md)（v7.16 JavaFX GUI 版，2026-12-25）。
+完整規格見 [`docs/SPEC-v7.17.md`](docs/SPEC-v7.17.md)（v7.17 改進清單三階段版，2026-12-25）。
+
+![大廳](docs/images/lobby.png)
+
+![戰情室](docs/images/war-room.png)
+
+（截圖來源：GitHub Actions Windows runner `windows-visual` artifact，
+2026-12-25 PR #3 實跑產出。）
 
 ## 架構摘要
 
@@ -14,7 +21,7 @@ Java（JDK 17+；server／common／測試零第三方依賴，client GUI 使用 
 
 | 模組 | 內容 |
 |---|---|
-| `com.idolmarketmaker.common` | `Protocol`（Length-Prefixed 二進位協定、14 種封包、錯誤碼、防禦檢核）、`GameConfig`（全域參數、11 社特性、策略表、成本裁剪） |
+| `com.idolmarketmaker.common` | `Protocol`（Length-Prefixed 二進位協定、15 種封包、錯誤碼、防禦檢核）、`GameConfig`（全域參數、11 社特性、策略表、成本裁剪） |
 | `com.idolmarketmaker.server` | `MarketServer`（TCP 8888、有界寫出佇列、心跳、主控台指令）、`MarketState`（四階段狀態機、原子搶位、帳務結算）、`SimulationEngine`（100 萬粉絲、固定 16 切片、確定性三流 RNG、單／多執行緒位元一致）、`BenchmarkRunner`（離線效能與平衡掃描） |
 | `com.idolmarketmaker.client` | `WarRoomApp`（JavaFX 雙畫面戰情室 + `warroom.css`）、`NetworkClient`（背景收發、心跳不經 UI 執行緒、派送器注入）、`PriceChartView`（Canvas 焦點凸顯走勢圖） |
 
@@ -75,6 +82,12 @@ java -Xmx2G -cp out com.idolmarketmaker.server.BenchmarkRunner --cores=8 --fans=
 ```
 
 伺服器主控台指令：`shutdown`（優雅關閉）、`reset`（立即重開新賽季，連線保留、席次清空）。
+選配特性化 AI：`--ai=varied`（預設 `--ai=baseline` 基準 AI，校準不變）。
+
+一鍵 Demo（server + 2–3 client，結束清理子程序）：`./demo.sh`（Windows `demo.ps1`），
+可加 `--port=N --clients=N --ai=varied --dry-run`。大廳「觀戰」不佔席次；
+戰情室可返回大廳、快捷鍵 `1`–`4` 切策略／`E` 休團／`Enter` 提交，
+賽季結算可匯出 CSV 戰報。
 
 ## 測試
 
@@ -85,7 +98,7 @@ java -Xmx2G -cp out com.idolmarketmaker.server.BenchmarkRunner --cores=8 --fans=
 涵蓋協定幀編解碼與防禦檢核、狀態機轉移與決策優先序、成本裁剪／休團／重整、
 模擬確定性（同種子單／多執行緒位元一致）、結算失敗復原、房主移交與
 Socket 整合（大廳席次先行、加入／佔位重試、決策、聊天、心跳、模式切換權限、
-未加入不收遊戲封包、NetworkClient 派送與送出回傳）。共 98 項。
+未加入不收遊戲封包、NetworkClient 派送與送出回傳）。共 116 項。
 找得到 JavaFX 時連 GUI 一起編譯驗證；找不到時明示略過 GUI 編譯，測試仍完整執行。
 
 - **Windows 視覺驗證**：GitHub Actions `windows-latest` runner 截大廳／
@@ -102,7 +115,7 @@ Socket 整合（大廳席次先行、加入／佔位重試、決策、聊天、�
   106.0 → 85.8（基準 98.5 不變），集體怠惰不再最優，支配性掃描逐值不變。
   三組效能基準實測填入規格 §7.2（1M 單執行緒中位數 538.16ms < 1 秒目標）。
 
-## 已知限制（v7.16，2026-12-25）
+## 已知限制（v7.17，2026-12-25）
 
 - **中等投入囚徒困境（結構性揭露）**：全員中等投入對稱股價仍高於全員基準，
   屬集體最適低於個人最適；排名制下個人誘因方向正確，不另行處理。
@@ -110,5 +123,6 @@ Socket 整合（大廳席次先行、加入／佔位重試、決策、聊天、�
   5.9%～11.9%；JYP-Star 勝率 5.9% 略低於輔助目標下限 6%，CJ-Mnet 平均名次
   6.62 為最末，其餘 10 社勝率皆在 9% ± 3% 區間內。
 - **GUI 依賴與視覺驗證**：client GUI 需要 JavaFX 21（OpenJFX SDK 或 Maven 下載）；
-  已以 Xvfb 截圖驗證大廳與戰情室（1440×900、1100×700），Windows 實機
-  （微軟正黑體、125%/150% 縮放）視覺仍待確認。
+  已以 Xvfb 截圖驗證大廳與戰情室（1440×900、最小視窗 1040×640），並在
+  GitHub Windows runner 通過微軟正黑體命中、真 socket 加入與 125%/150%
+  uiScale 縮放模擬（PR #3）；僅剩 Windows 11 zh_TW 實機桌面確認。

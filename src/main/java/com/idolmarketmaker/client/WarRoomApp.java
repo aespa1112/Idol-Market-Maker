@@ -3,7 +3,10 @@ package com.idolmarketmaker.client;
 import com.idolmarketmaker.common.GameConfig;
 import com.idolmarketmaker.common.Protocol;
 
+import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -22,6 +25,7 @@ import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressBar;
@@ -50,6 +54,9 @@ import javafx.scene.paint.Color;
 import javafx.scene.shape.Rectangle;
 import javafx.scene.text.Font;
 import javafx.scene.text.Text;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 import javafx.util.Duration;
 
@@ -116,6 +123,7 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
             new TextField(String.valueOf(GameConfig.DEFAULT_PORT));
     private final TextField nameField = new TextField("社長");
     private final Button connectButton = new Button("連線");
+    private final Button spectateButton = new Button("觀戰");
     private final Label statusLight = new Label("●");
     private final Label statusLabel = new Label("未連線：輸入伺服器位址後，點選公司卡片加入");
     private final Button[] companyCards = new Button[GameConfig.NUM_COMPANIES];
@@ -132,6 +140,7 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
     private final Label fanLabel = new Label("粉絲規模：—");
     private final MarqueePane marquee = new MarqueePane();
     private final Label ownCompanyLabel = new Label("");
+    private final Label ownInfoLabel = new Label("");
     private final CheckBox top5Check = new CheckBox("僅顯示前 5 強");
     private final PriceChartView chart = new PriceChartView();
     private final TableView<LeaderRow> table = new TableView<>();
@@ -149,6 +158,8 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
     private final Label ackLabel = new Label("");
     private final Label transientLabel = new Label("");
     private final Button submitButton = new Button("提交決策");
+    private final Button returnLobbyButton = new Button("返回大廳");
+    private final CheckBox soundCheck = new CheckBox("提示音");
 
     // ---- 計時器（皆在 FX 執行緒觸發）----
     private final Timeline countdownTimer = new Timeline(
@@ -189,6 +200,8 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
     private boolean decisionDirty;
     private final ArrayDeque<Long> decisionSendTimes = new ArrayDeque<>();
     private long lastChatSentAt;
+    private String lastSummary;
+    private int lastBeepSecond = -1;
 
     public static void main(String[] args) {
         launch(args);
@@ -218,12 +231,13 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         }
 
         Scene scene = new Scene(root, 1440, 900);
+        scene.addEventFilter(KeyEvent.KEY_PRESSED, this::onShortcutKey);
         scene.getStylesheets().add(
                 getClass().getResource("/warroom.css").toExternalForm());
         primaryStage.setTitle("造星操盤手 Idol Market Maker — 戰情室");
         primaryStage.setScene(scene);
-        primaryStage.setMinWidth(1100);
-        primaryStage.setMinHeight(700);
+        primaryStage.setMinWidth(1040);
+        primaryStage.setMinHeight(640);
         primaryStage.show();
 
         refreshLobbyCards();
@@ -299,12 +313,14 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         nameField.setPrefColumnCount(12);
         connectButton.setTooltip(new Tooltip("僅連線查看席次狀態，不加入遊戲"));
         connectButton.setOnAction(e -> connectThen(null));
+        spectateButton.setTooltip(new Tooltip("純觀戰：不佔席次，即時看走勢／排行榜／新聞"));
+        spectateButton.setOnAction(e -> onCardClicked(Protocol.SPECTATOR_ID));
 
         FlowPane inputs = new FlowPane(8, 6,
                 fieldLabel("伺服器 IP"), hostField,
                 fieldLabel("Port"), portField,
                 fieldLabel("社長暱稱"), nameField,
-                connectButton);
+                connectButton, spectateButton);
         inputs.setAlignment(Pos.CENTER_LEFT);
 
         VBox north = new VBox(8, title, subtitle, inputs);
@@ -524,14 +540,19 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         HBox.setHgrow(spacer, Priority.ALWAYS);
         HBox bar = new HBox(8, ownCompanyLabel, spacer, top5Check);
         bar.setAlignment(Pos.CENTER_LEFT);
+        ownInfoLabel.getStyleClass().add("muted-label");
+        ownInfoLabel.setStyle("-fx-font-size: 12px;");
         chart.setStyle("-fx-border-color: #333845; -fx-border-width: 1;");
-        VBox center = new VBox(4, bar, chart);
+        VBox center = new VBox(2, bar, ownInfoLabel, chart);
         VBox.setVgrow(chart, Priority.ALWAYS);
         return center;
     }
 
     private Node buildWarEast() {
         table.setPlaceholder(new Label("尚無財報資料"));
+        table.getSelectionModel().selectedItemProperty().addListener(
+                (obs, oldRow, newRow) -> chart.setHighlightedCompanyId(
+                        newRow == null ? -1 : newRow.companyId()));
         TableColumn<LeaderRow, String> rankCol = textColumn("名次", 38,
                 r -> "#" + r.rank());
         TableColumn<LeaderRow, String> companyCol = textColumn("公司", 126,
@@ -586,7 +607,7 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         Label header = panelHeader("財報排行榜（依股價排序）");
         VBox east = new VBox(6, header, table);
         east.getStyleClass().add("panel-box");
-        east.setPrefWidth(462);
+        east.setPrefWidth(430);
         VBox.setVgrow(table, Priority.ALWAYS);
         return east;
     }
@@ -628,7 +649,7 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         Label header = panelHeader("社長聊天室");
         VBox west = new VBox(6, header, chatArea, inputRow);
         west.getStyleClass().add("panel-box");
-        west.setPrefWidth(250);
+        west.setPrefWidth(230);
         VBox.setVgrow(chatArea, Priority.ALWAYS);
         return west;
     }
@@ -648,7 +669,11 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
                     GameConfig.STRATEGY_NAMES[i], GameConfig.STRAT_COST_MULT[i]));
             rb.setToggleGroup(group);
             rb.setStyle("-fx-font-size: 12px;");
-            rb.setOnAction(e -> onDecisionUiChanged());
+            double[] util = GameConfig.STRATEGY_UTILITY[i];
+            rb.setTooltip(new Tooltip(String.format(
+                    "%s 受眾效用：死忠 %+.2f｜路人 %+.2f｜海外 %+.2f",
+                    GameConfig.STRATEGY_NAMES[i], util[0], util[1], util[2])));
+            rb.setOnAction(e -> { refreshOwnInfo(); onDecisionUiChanged(); });
             strategyButtons[i] = rb;
             strategies.getChildren().add(rb);
         }
@@ -671,7 +696,7 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
 
         GridPane grid = new GridPane();
         grid.setHgap(6);
-        grid.setVgap(4);
+        grid.setVgap(3);
         ColumnConstraints labelCol = new ColumnConstraints();
         ColumnConstraints mainCol = new ColumnConstraints();
         mainCol.setHgrow(Priority.ALWAYS);
@@ -692,11 +717,15 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         statusRow.setAlignment(Pos.CENTER_LEFT);
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        HBox bottomRow = new HBox(8, statusRow, spacer, submitButton);
+        returnLobbyButton.setTooltip(new Tooltip("釋放席次（AI 接管）回到大廳，連線保留"));
+        returnLobbyButton.setOnAction(e -> confirmReturnLobby());
+        soundCheck.setTooltip(new Tooltip("倒數最後 3 秒與結算完成提示音（預設關）"));
+        HBox bottomRow = new HBox(8, statusRow, spacer, soundCheck,
+                returnLobbyButton, submitButton);
         bottomRow.setAlignment(Pos.CENTER_LEFT);
 
         Label header = panelHeader("回歸策略操作台（變更後 200ms 自動送出）");
-        VBox south = new VBox(4, header, grid, bottomRow);
+        VBox south = new VBox(3, header, grid, bottomRow);
         south.getStyleClass().add("panel-box");
         return south;
     }
@@ -888,7 +917,8 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
     private void doJoin(int companyId) {
         joining = true;
         refreshLobbyCards();
-        setStatus(companyId < 0 ? "隨機分配席次中…"
+        setStatus(companyId == Protocol.SPECTATOR_ID ? "進入觀戰中…"
+                : companyId < 0 ? "隨機分配席次中…"
                 : "加入 " + companyName(companyId) + " 中…", WARN);
         if (!client.join(companyId, myName)) {
             joining = false;
@@ -1075,14 +1105,108 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
     }
 
     private void updateDecisionControlsEnabled() {
-        boolean enabled = !ecoCheck.isSelected() && !gameOver;
+        boolean spectator = assignedId == Protocol.SPECTATOR_ID;
+        boolean enabled = !ecoCheck.isSelected() && !gameOver && !spectator;
         budgetSlider.setDisable(!enabled);
         qualitySlider.setDisable(!enabled);
         for (RadioButton rb : strategyButtons) {
             rb.setDisable(!enabled);
         }
-        ecoCheck.setDisable(gameOver);
-        submitButton.setDisable(gameOver);
+        ecoCheck.setDisable(gameOver || spectator);
+        submitButton.setDisable(gameOver || spectator);
+        chatField.setDisable(spectator);
+    }
+
+    /** 快捷鍵：1–4 策略、E 休團、Enter（非聊天框）提交。觀戰／大廳不生效。 */
+    private void onShortcutKey(KeyEvent e) {
+        if (!inWarRoom || assignedId < 0 || gameOver) {
+            return;
+        }
+        if (e.getTarget() instanceof TextField) {
+            return;
+        }
+        switch (e.getCode()) {
+            case DIGIT1, DIGIT2, DIGIT3, DIGIT4 -> {
+                int idx = e.getCode().ordinal() - KeyCode.DIGIT1.ordinal();
+                if (idx >= 0 && idx < strategyButtons.length
+                        && strategyButtons[idx] != null) {
+                    strategyButtons[idx].setSelected(true);
+                    refreshOwnInfo();
+                    onDecisionUiChanged();
+                    e.consume();
+                }
+            }
+            case E -> {
+                ecoCheck.setSelected(!ecoCheck.isSelected());
+                updateDecisionControlsEnabled();
+                onDecisionUiChanged();
+                e.consume();
+            }
+            case ENTER -> {
+                debounceTimer.stop();
+                submitDecision();
+                e.consume();
+            }
+            default -> {
+            }
+        }
+    }
+
+    private void confirmReturnLobby() {
+        if (!inWarRoom) {
+            return;
+        }
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                assignedId == Protocol.SPECTATOR_ID
+                        ? "結束觀戰回到大廳？"
+                        : "返回大廳？你的席次將由 AI 接管，可再重新加入。",
+                ButtonType.OK, ButtonType.CANCEL);
+        confirm.setTitle("返回大廳");
+        confirm.setHeaderText(null);
+        confirm.initOwner(stage);
+        styleDialog(confirm);
+        alertShowing++;
+        try {
+            if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) {
+                return;
+            }
+        } finally {
+            alertShowing--;
+        }
+        if (client.isConnected() && !client.leave()) {
+            showTransient("返回大廳送出失敗，連線可能已中斷");
+            return;
+        }
+        backToLobby("已返回大廳，請選擇公司或觀戰", ACCENT);
+    }
+
+    /** 提示音：javax.sound 合成短音，預設關；無音效裝置靜默略過。 */
+    private void beep(int freqHz, int millis) {
+        if (!soundCheck.isSelected()) {
+            return;
+        }
+        Thread t = new Thread(() -> {
+            try {
+                javax.sound.sampled.AudioFormat format =
+                        new javax.sound.sampled.AudioFormat(44100f, 8, 1, true, false);
+                try (javax.sound.sampled.SourceDataLine line =
+                             javax.sound.sampled.AudioSystem.getSourceDataLine(format)) {
+                    line.open(format);
+                    line.start();
+                    int samples = 44100 * millis / 1000;
+                    byte[] buf = new byte[samples];
+                    for (int i = 0; i < samples; i++) {
+                        buf[i] = (byte) (Math.sin(2 * Math.PI * freqHz * i / 44100.0) * 60);
+                    }
+                    line.write(buf, 0, buf.length);
+                    line.drain();
+                }
+            } catch (Exception ignored) {
+                // 無音效裝置／被占用：提示音為選配，不影響遊戲。
+            }
+        }, "warroom-beep");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void refreshDecisionLabels() {
@@ -1123,6 +1247,53 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
     // =====================================================================
     // 戰情室顯示更新
     // =====================================================================
+
+    /** 自家被動徽章（數值直讀 GameConfig）＋上回合收支摘要（tick 資料推導）。 */
+    private void refreshOwnInfo() {
+        if (assignedId == Protocol.SPECTATOR_ID) {
+            ownInfoLabel.setText("觀戰中：走勢圖可 hover 檢視、點排行榜聯動高亮");
+            return;
+        }
+        if (assignedId < 0) {
+            ownInfoLabel.setText("");
+            return;
+        }
+        List<String> badges = new ArrayList<>();
+        badges.add(COMPANY_STYLES[assignedId]);
+        if (GameConfig.PROMO_BONUS[assignedId] != 0) {
+            badges.add(String.format("宣傳 %+.2f", GameConfig.PROMO_BONUS[assignedId]));
+        }
+        if (GameConfig.QUALITY_BONUS[assignedId] != 0) {
+            badges.add(String.format("製作 %+.2f", GameConfig.QUALITY_BONUS[assignedId]));
+        }
+        double revBonus = GameConfig.revBonus(assignedId, selectedStrategy());
+        if (revBonus != 0) {
+            badges.add(String.format("營收 %+.0f%%", revBonus * 100));
+        }
+        if (GameConfig.COST_RATE[assignedId] != 1.0) {
+            badges.add(String.format("製作費率 %.2f", GameConfig.COST_RATE[assignedId]));
+        }
+        if (GameConfig.VOL_MULT[assignedId] != 1.0) {
+            badges.add(String.format("波動 ×%.2f", GameConfig.VOL_MULT[assignedId]));
+        }
+        if (GameConfig.LOYALTY_MIN[assignedId] != 0) {
+            badges.add(String.format("忠誠樓板 %.2f", GameConfig.LOYALTY_MIN[assignedId]));
+        }
+        if (assignedId == 5) {
+            badges.add("正面輿情加成＋第二話題");
+        }
+        if (assignedId == 2) {
+            badges.add("負面輿情減半");
+        }
+        if (GameConfig.extraUtility(assignedId, 1) != 0) {
+            badges.add(String.format("路人效用 %+.2f", GameConfig.extraUtility(assignedId, 1)));
+        }
+        String text = "被動：" + String.join("｜", badges);
+        if (lastSummary != null) {
+            text += "　" + lastSummary;
+        }
+        ownInfoLabel.setText(text);
+    }
 
     private void refreshChart() {
         chart.setData(priceHistory, assignedId, top5Check.isSelected());
@@ -1200,6 +1371,11 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
             countdownBar.getStyleClass().remove("danger");
         }
         countdownLabel.setText(String.format("決策倒數 %.1f 秒", remain / 1000.0));
+        int remainSec = (int) Math.ceil(remain / 1000.0);
+        if (remainSec <= 3 && remainSec != lastBeepSecond) {
+            lastBeepSecond = remainSec;
+            beep(880, 90);
+        }
     }
 
     private void stopCountdown(String label) {
@@ -1342,7 +1518,8 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
     @Override
     public void onJoinResult(Protocol.JoinResult result) {
         joining = false;
-        if (!result.ok() || result.assignedId() < 0
+        if (!result.ok() || result.assignedId() < Protocol.SPECTATOR_ID
+                || result.assignedId() == -1
                 || result.assignedId() >= GameConfig.NUM_COMPANIES) {
             refreshLobbyCards();
             setStatus("加入失敗，請重新選擇公司", BAD);
@@ -1363,8 +1540,11 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         ackTimeoutTimer.stop();
         copyInto(result.cash(), cash);
         Arrays.fill(revenues, 0.0f);
-        seatType[assignedId] = 1;
-        playerNames[assignedId] = myName;
+        lastSummary = null;
+        if (assignedId >= 0) {
+            seatType[assignedId] = 1;
+            playerNames[assignedId] = myName;
+        }
 
         priceHistory.clear();
         if (result.priceHistory() != null) {
@@ -1391,9 +1571,11 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         // 決策台預設值：預算 37M（近似均衡基準）、品質 1.5、均衡策略、非休團。
         suppressDecisionEvents = true;
         try {
-            double maxTenths = Math.max(100, Math.ceil(cash[assignedId] * 10));
+            double ownCash = assignedId >= 0 ? cash[assignedId]
+                    : GameConfig.INITIAL_CASH;
+            double maxTenths = Math.max(100, Math.ceil(ownCash * 10));
             budgetSlider.setMax(maxTenths);
-            budgetSlider.setValue(Math.round(Math.min(37.0, cash[assignedId]) * 10));
+            budgetSlider.setValue(Math.round(Math.min(37.0, ownCash) * 10));
             qualitySlider.setValue(15);
             strategyButtons[0].setSelected(true);
             ecoCheck.setSelected(false);
@@ -1403,14 +1585,21 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         updateDecisionControlsEnabled();
         ackLabel.setText("");
 
-        ownCompanyLabel.setText("操盤：" + companyName(assignedId)
-                + (isHost ? "（房主）" : ""));
-        ownCompanyLabel.setStyle("-fx-font-size: 15px; -fx-font-weight: bold;"
-                + " -fx-text-fill: " + PriceChartView.colorCss(assignedId) + ";");
+        if (assignedId == Protocol.SPECTATOR_ID) {
+            ownCompanyLabel.setText("觀戰模式（不佔席次）");
+            ownCompanyLabel.setStyle("-fx-font-size: 15px; -fx-font-weight: bold;"
+                    + " -fx-text-fill: " + ACCENT + ";");
+        } else {
+            ownCompanyLabel.setText("操盤：" + companyName(assignedId)
+                    + (isHost ? "（房主）" : ""));
+            ownCompanyLabel.setStyle("-fx-font-size: 15px; -fx-font-weight: bold;"
+                    + " -fx-text-fill: " + PriceChartView.colorCss(assignedId) + ";");
+        }
         fanLabel.setText(String.format("粉絲規模：%,d", result.fanCount()));
         computeLabel.setText("結算耗時：—");
         updateRoundLabel();
         updateModeControl();
+        refreshOwnInfo();
         refreshChart();
         refreshTable();
         refreshDecisionLabels();
@@ -1421,8 +1610,10 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         lobbyPane.setVisible(false);
         warPane.setVisible(true);
         marquee.startScrolling();
-        appendSystem("已加入 " + companyName(assignedId)
-                + (isHost ? "，你是房主，可切換單／多核模式" : ""));
+        appendSystem(assignedId == Protocol.SPECTATOR_ID
+                ? "已進入觀戰模式（決策台與聊天已停用）"
+                : "已加入 " + companyName(assignedId)
+                        + (isHost ? "，你是房主，可切換單／多核模式" : ""));
         if (gameOver) {
             stopCountdown("賽季結束，等待新賽季…");
         } else if (result.remainMs() > 0) {
@@ -1430,7 +1621,7 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         } else {
             stopCountdown(currentRound <= 0 ? "等待開局…" : "結算中…");
         }
-        if (currentRound >= 1 && !gameOver) {
+        if (currentRound >= 1 && !gameOver && assignedId >= 0) {
             // 中途加入／重連：立即登記目前決策（結算中則由伺服器排入下一回合）。
             submitDecision();
         }
@@ -1536,9 +1727,17 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         if (!modeSwitchPending) {
             pendingMode = activeMode;
         }
+        float prevOwnCash = assignedId >= 0 ? cash[assignedId] : 0f;
         copyInto(tick.cash(), cash);
         copyInto(tick.prices(), prices);
         copyInto(tick.revenues(), revenues);
+        if (assignedId >= 0 && tick.round() >= 1) {
+            double rev = revenues[assignedId];
+            double profit = cash[assignedId] - prevOwnCash;
+            double cost = rev - profit;
+            lastSummary = String.format("上回合：營收 %.1fM｜成本 %.1fM｜淨利 %+.1fM",
+                    rev, Math.max(0, cost), profit);
+        }
 
         // priceHistory 索引即回合數：同步至 tick.round（含缺漏補齊與過長截斷）。
         while (priceHistory.size() > tick.round() + 1) {
@@ -1581,6 +1780,7 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
                     modeName(tick.activeMode()), tick.computeMs()));
         }
         stopCountdown("Round " + tick.round() + " 結算完成");
+        refreshOwnInfo();
         refreshChart();
         refreshTable();
         refreshDecisionLabels();
@@ -1715,19 +1915,85 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
         for (String line : text.split("\n")) {
             appendChat(line);
         }
+        beep(660, 160);
         if (!inWarRoom || alertShowing > 0) {
             return;
         }
-        TextArea area = new TextArea(text);
-        area.setEditable(false);
-        area.setWrapText(false);
-        area.setPrefSize(600, 320);
-        area.setStyle("-fx-font-family: 'Consolas', 'Menlo', monospace;"
-                + " -fx-font-size: 13px;");
+        showSettlementDialog(gameOverPacket);
+    }
+
+    /** 賽季結算對話框：前三名頒獎卡片＋完整榜單＋CSV 戰報匯出。 */
+    private void showSettlementDialog(Protocol.GameOver packet) {
+        int[] ranked = packet.rankedCompanyIds() == null
+                ? new int[0] : packet.rankedCompanyIds();
+        HBox podium = new HBox(10);
+        podium.setAlignment(Pos.CENTER);
+        String[] medals = {"冠軍", "亞軍", "季軍"};
+        for (int rank = 0; rank < Math.min(3, ranked.length); rank++) {
+            int id = ranked[rank];
+            Label card = new Label(String.format("%s\n%s\n股價 %.2f%s",
+                    medals[rank], companyName(id),
+                    valueAt(packet.finalPrices(), id),
+                    id == assignedId ? "\n★ 你" : ""));
+            card.setStyle("-fx-font-size: " + (rank == 0 ? 16 : 14) + "px;"
+                    + " -fx-font-weight: bold; -fx-text-fill: "
+                    + PriceChartView.colorCss(id) + ";"
+                    + " -fx-border-color: #333845; -fx-border-radius: 8;"
+                    + " -fx-background-color: #20232C; -fx-background-radius: 8;"
+                    + " -fx-padding: 12 18 12 18; -fx-alignment: center;");
+            podium.getChildren().add(card);
+        }
+        record FinalRow(int rank, int companyId, String company, String operator,
+                        String price, String cumRev) {
+        }
+        TableView<FinalRow> finalTable = new TableView<>();
+        TableColumn<FinalRow, String> rankCol = new TableColumn<>("名次");
+        rankCol.setCellValueFactory(c -> new javafx.beans.property.SimpleStringProperty(
+                "#" + c.getValue().rank()));
+        TableColumn<FinalRow, String> companyCol = new TableColumn<>("公司");
+        companyCol.setCellValueFactory(c -> new javafx.beans.property.SimpleStringProperty(
+                c.getValue().company()));
+        TableColumn<FinalRow, String> operatorCol = new TableColumn<>("操盤者");
+        operatorCol.setCellValueFactory(c -> new javafx.beans.property.SimpleStringProperty(
+                c.getValue().operator()));
+        TableColumn<FinalRow, String> priceCol = new TableColumn<>("最終股價");
+        priceCol.setCellValueFactory(c -> new javafx.beans.property.SimpleStringProperty(
+                c.getValue().price()));
+        TableColumn<FinalRow, String> revCol = new TableColumn<>("累計營收 (M)");
+        revCol.setCellValueFactory(c -> new javafx.beans.property.SimpleStringProperty(
+                c.getValue().cumRev()));
+        finalTable.getColumns().addAll(
+                List.of(rankCol, companyCol, operatorCol, priceCol, revCol));
+        finalTable.setColumnResizePolicy(
+                TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
+        finalTable.getColumns().forEach(c -> c.setSortable(false));
+        for (int rank = 0; rank < ranked.length; rank++) {
+            int id = ranked[rank];
+            finalTable.getItems().add(new FinalRow(rank + 1, id, companyName(id),
+                    operatorLabel(id),
+                    String.format("%.2f", valueAt(packet.finalPrices(), id)),
+                    String.format("%.1f", valueAt(packet.cumulativeRevenues(), id))));
+        }
+        finalTable.setRowFactory(tv -> new TableRow<>() {
+            @Override
+            protected void updateItem(FinalRow row, boolean empty) {
+                super.updateItem(row, empty);
+                getStyleClass().remove("own-row");
+                if (!empty && row != null && row.companyId() == assignedId) {
+                    getStyleClass().add("own-row");
+                }
+            }
+        });
+        finalTable.setPrefSize(620, 300);
+        Button exportButton = new Button("匯出本局 CSV 戰報");
+        exportButton.setOnAction(e -> exportCsv(packet));
+        Label note = new Label("約 30 秒後自動開新賽季，將切回大廳重新選擇公司。");
+        note.getStyleClass().add("muted-label");
+        VBox content = new VBox(10, podium, finalTable, exportButton, note);
         Alert alert = new Alert(Alert.AlertType.INFORMATION);
         alert.setTitle("賽季結束 — 最終排名");
         alert.setHeaderText(null);
-        alert.getDialogPane().setContent(area);
+        alert.getDialogPane().setContent(content);
         alert.setResizable(true);
         alert.initOwner(stage);
         styleDialog(alert);
@@ -1736,6 +2002,49 @@ public final class WarRoomApp extends Application implements NetworkClient.Liste
             alert.showAndWait();
         } finally {
             alertShowing--;
+        }
+    }
+
+    /** CSV 戰報：最終榜單＋每回合股價歷史（既有封包資料，UTF-8 BOM 利 Excel）。 */
+    private void exportCsv(Protocol.GameOver packet) {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("匯出本局 CSV 戰報");
+        chooser.setInitialFileName("idol-market-maker-report.csv");
+        chooser.getExtensionFilters().add(
+                new FileChooser.ExtensionFilter("CSV", "*.csv"));
+        File file = chooser.showSaveDialog(stage);
+        if (file == null) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder("\uFEFF");
+        sb.append("rank,companyId,company,operator,finalPrice,cumulativeRevenueM\n");
+        int[] ranked = packet.rankedCompanyIds() == null
+                ? new int[0] : packet.rankedCompanyIds();
+        for (int rank = 0; rank < ranked.length; rank++) {
+            int id = ranked[rank];
+            sb.append(String.format("%d,%d,%s,%s,%.2f,%.2f%n", rank + 1, id,
+                    companyName(id), operatorLabel(id),
+                    valueAt(packet.finalPrices(), id),
+                    valueAt(packet.cumulativeRevenues(), id)));
+        }
+        sb.append("\nround");
+        for (int i = 0; i < GameConfig.NUM_COMPANIES; i++) {
+            sb.append(',').append(companyName(i));
+        }
+        sb.append('\n');
+        for (int round = 0; round < priceHistory.size(); round++) {
+            sb.append(round);
+            float[] row = priceHistory.get(round);
+            for (int i = 0; i < GameConfig.NUM_COMPANIES; i++) {
+                sb.append(String.format(",%.2f", valueAt(row, i)));
+            }
+            sb.append('\n');
+        }
+        try {
+            Files.writeString(file.toPath(), sb.toString(), StandardCharsets.UTF_8);
+            appendSystem("CSV 戰報已匯出：" + file.getName());
+        } catch (IOException e) {
+            showTransient("CSV 匯出失敗：" + e.getMessage());
         }
     }
 
